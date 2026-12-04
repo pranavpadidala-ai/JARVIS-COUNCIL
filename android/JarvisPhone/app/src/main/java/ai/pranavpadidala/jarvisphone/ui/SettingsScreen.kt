@@ -50,6 +50,7 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
     var imageProvider by remember { mutableStateOf(state.config?.imageProvider) }
     var imageModel by remember { mutableStateOf(state.config?.imageModel ?: "") }
     var imageKey by remember { mutableStateOf(state.config?.imageApiKey ?: "") }
+    var imageUrl by remember { mutableStateOf(state.config?.imageBaseUrl ?: "") }
     var showImageKey by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -189,18 +190,28 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
             SectionTitle("Image creation")
             Text(
                 "Create and edit pictures in chat (tap + → Create image, or say \"draw…\"). " +
-                    "Gemini and OpenAI can make images; Ollama can't, so with Ollama pick one of them here.",
+                    "Gemini and OpenAI make images in the cloud. \"Local\" uses your own image server " +
+                    "(OpenAI-style, e.g. LocalAI or stable-diffusion.cpp on your PC or Oracle Cloud). Ollama chat can't make images.",
                 fontSize = 12.sp,
                 color = JarvisColors.TextTertiary,
                 modifier = Modifier.padding(bottom = 4.dp)
             )
             val effectiveImageProvider = imageProvider ?: provider
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                listOf<Provider?>(null, Provider.Gemini, Provider.OpenAI).forEach { option ->
+                listOf<Provider?>(null, Provider.Gemini, Provider.OpenAI, Provider.Compatible).forEach { option ->
                     FilterChip(
                         selected = imageProvider == option,
                         onClick = { imageProvider = option; imageModel = "" },
-                        label = { Text(option?.let { if (it == Provider.Gemini) "Gemini" else "OpenAI" } ?: "Same as chat") },
+                        label = {
+                            Text(
+                                when (option) {
+                                    null -> "Same as chat"
+                                    Provider.Gemini -> "Gemini"
+                                    Provider.OpenAI -> "OpenAI"
+                                    else -> "Local"
+                                }
+                            )
+                        },
                         shape = RoundedCornerShape(18.dp),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = JarvisColors.Accent.copy(alpha = 0.18f),
@@ -220,12 +231,21 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
                     "Image model",
                     imageModel,
                     { imageModel = it.trim() },
-                    effectiveImageProvider.defaultImageModel.ifBlank { "image model name" },
+                    if (imageProvider == Provider.Compatible) AiConfig.LOCAL_IMAGE_MODEL else effectiveImageProvider.defaultImageModel.ifBlank { "image model name" },
                     KeyboardType.Text
                 )
+                if (imageProvider == Provider.Compatible) {
+                    Field(
+                        "Local image server address",
+                        imageUrl,
+                        { imageUrl = it.trim() },
+                        "http://100.x.y.z:8080/v1",
+                        KeyboardType.Uri
+                    )
+                }
                 if (imageProvider != null && imageProvider != provider) {
                     Field(
-                        label = "${effectiveImageProvider.label} API key for images",
+                        label = if (imageProvider == Provider.Compatible) "Server key (optional)" else "${effectiveImageProvider.label} API key for images",
                         value = imageKey,
                         onChange = { imageKey = it.trim() },
                         placeholder = "Paste your key",
@@ -242,7 +262,9 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
                     )
                 }
                 Text(
-                    "Leave the model empty for the default (${effectiveImageProvider.defaultImageModel.ifBlank { "set one" }}). " +
+                    "Leave the model empty for the default (${
+                        if (imageProvider == Provider.Compatible) AiConfig.LOCAL_IMAGE_MODEL else effectiveImageProvider.defaultImageModel.ifBlank { "set one" }
+                    }). " +
                         "Image models are billed by your provider per image.",
                     fontSize = 12.sp,
                     color = JarvisColors.TextTertiary
@@ -250,7 +272,7 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
             }
             if (configured) {
                 OutlinedButton(
-                    onClick = { viewModel.saveImageSettings(imageProvider, imageModel, imageKey) },
+                    onClick = { viewModel.saveImageSettings(imageProvider, imageModel, imageKey, imageUrl) },
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
                         .fillMaxWidth()

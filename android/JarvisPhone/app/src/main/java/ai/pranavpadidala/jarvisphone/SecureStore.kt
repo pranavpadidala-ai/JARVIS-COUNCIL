@@ -97,7 +97,9 @@ data class AiConfig(
     val imageProvider: Provider? = null,
     val imageModel: String = "",
     /** Only needed when images use a different provider than chat (e.g. chat on Ollama, images on Gemini). */
-    val imageApiKey: String = ""
+    val imageApiKey: String = "",
+    /** Address of a local/self-hosted image server (OpenAI-style, e.g. LocalAI), when images use one. */
+    val imageBaseUrl: String = ""
 ) {
     val allModels: List<String> get() = (listOf(model) + otherModels).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
@@ -108,11 +110,17 @@ data class AiConfig(
         val sameProvider = p == provider
         val key = imageApiKey.trim().ifBlank { if (sameProvider) apiKey else "" }
         if (p.needsKey && key.isBlank()) return null
-        val base = if (sameProvider) baseUrl else if (p.needsUrl) "" else p.defaultBaseUrl
+        val base = if (p.needsUrl) imageBaseUrl.trim().ifBlank { if (sameProvider) baseUrl else "" }
+            else if (sameProvider) baseUrl else p.defaultBaseUrl
         if (p.needsUrl && base.isBlank()) return null
-        val m = imageModel.trim().ifBlank { p.defaultImageModel }
+        val m = imageModel.trim().ifBlank { if (imageProvider == Provider.Compatible) LOCAL_IMAGE_MODEL else p.defaultImageModel }
         if (m.isBlank()) return null
         return AiConfig(p, m, base, key)
+    }
+
+    companion object {
+        /** Default model name on LocalAI-style local image servers. */
+        const val LOCAL_IMAGE_MODEL = "stablediffusion"
     }
 }
 
@@ -131,7 +139,8 @@ class AiConfigStore(context: Context) {
                 imageProvider = json.optString("imageProvider").takeIf { it.isNotBlank() }
                     ?.let { name -> runCatching { Provider.valueOf(name) }.getOrNull() },
                 imageModel = json.optString("imageModel"),
-                imageApiKey = json.optString("imageApiKey")
+                imageApiKey = json.optString("imageApiKey"),
+                imageBaseUrl = json.optString("imageBaseUrl")
             )
         }.getOrNull()
     }
@@ -146,6 +155,7 @@ class AiConfigStore(context: Context) {
             .put("imageProvider", config.imageProvider?.name ?: "")
             .put("imageModel", config.imageModel)
             .put("imageApiKey", config.imageApiKey)
+            .put("imageBaseUrl", config.imageBaseUrl)
             .toString()
     )
 

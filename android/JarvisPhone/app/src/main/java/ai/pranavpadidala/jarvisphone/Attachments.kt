@@ -229,6 +229,48 @@ object Attachments {
         return androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
     }
 
+    /**
+     * Saves a file JARVIS made: images and videos to the gallery (Pictures/Movies/JARVIS),
+     * everything else to Downloads/JARVIS. Returns false on Android 9 and older (use Share there).
+     */
+    fun saveFile(context: Context, bytes: ByteArray, name: String, mime: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val (collection, folder) = when {
+            mime.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_PICTURES
+            mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MOVIES
+            mime.startsWith("audio/") -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MUSIC
+            else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/JARVIS")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(collection, values) ?: return false
+        return try {
+            resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            true
+        } catch (ex: Exception) {
+            resolver.delete(uri, null, null)
+            false
+        }
+    }
+
+    /** Writes any file to the share cache and returns a content:// URI other apps can read. */
+    fun shareableFile(context: Context, bytes: ByteArray, name: String): Uri {
+        val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+        dir.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3600_000) it.delete() }
+        val safe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "JARVIS_file" }
+        val file = File(dir, safe)
+        file.writeBytes(bytes)
+        return androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+    }
+
     const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     const val PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

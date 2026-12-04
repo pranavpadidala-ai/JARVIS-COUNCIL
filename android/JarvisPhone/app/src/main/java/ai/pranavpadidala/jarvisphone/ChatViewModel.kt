@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -183,14 +185,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Saves "Image creation" settings (no test request; the first image is the test). */
-    fun saveImageSettings(provider: Provider?, model: String, apiKey: String) {
+    fun saveImageSettings(provider: Provider?, model: String, apiKey: String, baseUrl: String = "") {
         val config = _state.value.config ?: return
-        val updated = config.copy(imageProvider = provider, imageModel = model.trim(), imageApiKey = apiKey.trim())
+        val updated = config.copy(
+            imageProvider = provider,
+            imageModel = model.trim(),
+            imageApiKey = apiKey.trim(),
+            imageBaseUrl = baseUrl.trim().trimEnd('/')
+        )
         configStore.save(updated)
         _state.update {
             it.copy(
                 config = updated,
-                notice = if (updated.imageConfig() != null) "Image creation is ready" else "Image creation needs a Gemini or OpenAI key"
+                notice = if (updated.imageConfig() != null) "Image creation is ready" else "Image creation needs a Gemini or OpenAI key, or a local server address"
             )
         }
     }
@@ -240,9 +247,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val id = attachPermits.withPermit {
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        val bytes = Attachments.compressImage(getApplication(), uri, MAX_IMAGE_SIDE) ?: return@runCatching null
+                        val app = getApplication<Application>()
+                        val bytes = Attachments.compressImage(app, uri, MAX_IMAGE_SIDE) ?: return@runCatching null
                         val newId = newId()
                         attachments.save(newId, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        // Keep the full-quality original for on-device edits (resize, convert, compress…).
+                        runCatching {
+                            val size = Attachments.info(app, uri).size
+                            if (size in 1..MAX_ORIGINAL_BYTES) {
+                                app.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let { original ->
+                                    attachments.save(originalOf(newId), Base64.encodeToString(original, Base64.NO_WRAP))
+                                }
+                            }
+                        }
                         newId
                     }.getOrNull()
                 }
@@ -321,6 +338,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeDraftImage(id: String) {
         attachments.delete(id)
+        attachments.delete(originalOf(id))
         _state.update { it.copy(draftImages = it.draftImages - id) }
     }
 
@@ -370,6 +388,51 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Saves a file JARVIS made (PDF, video, audio…) to the phone: gallery or Downloads/JARVIS. */
+    fun saveFile(file: FileAttachment, onFallbackShare: (Uri) -> Unit) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = fileBytes(file) ?: throw IOException("missing")
+                    if (Attachments.saveFile(app, bytes, file.name, file.mime)) null else Attachments.shareableFile(app, bytes, file.name)
+                }
+            }
+            outcome.fold(
+                onSuccess = { shareUri ->
+                    if (shareUri != null) onFallbackShare(shareUri)
+                    else _state.update {
+                        it.copy(notice = "Saved to " + when {
+                            file.mime.startsWith("video/") -> "Movies/JARVIS"
+                            file.mime.startsWith("audio/") -> "Music/JARVIS"
+                            else -> "Downloads/JARVIS"
+                        })
+                    }
+                },
+                onFailure = { _state.update { it.copy(notice = "Couldn't save ${file.name}.") } }
+            )
+        }
+    }
+
+    fun shareFile(file: FileAttachment, onReady: (Uri) -> Unit) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val uri = withContext(Dispatchers.IO) {
+                runCatching { fileBytes(file)?.let { Attachments.shareableFile(app, it, file.name) } }.getOrNull()
+            }
+            if (uri != null) onReady(uri) else _state.update { it.copy(notice = "Couldn't share ${file.name}.") }
+        }
+    }
+
+    private fun fileBytes(file: FileAttachment): ByteArray? {
+        val blobId = file.blobId
+        return when {
+            blobId == null -> file.text.toByteArray()
+            file.isBinary -> attachments.loadBase64(blobId)?.let { Base64.decode(it, Base64.NO_WRAP) }
+            else -> attachments.loadBase64(blobId)?.toByteArray()
+        }
+    }
+
     /** "Edit image": puts a created image into the composer and switches to image mode. */
     fun editImage(id: String) {
         viewModelScope.launch {
@@ -403,7 +466,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val explicitImage = s.imageMode || prompt.lowercase().startsWith("/image ")
-        val imageRequest = prompt.isNotBlank() && (explicitImage || (s.canCreateImages && looksLikeImageRequest(prompt)))
+        // Resize/convert/compress/trim… is done on the phone itself, with no AI needed.
+        val media = if (explicitImage || editOf != null) null
+            else mediaPlan(prompt, s.draftImages, s.draftFiles, s.currentThread?.messages.orEmpty())
+        val imageRequest = media == null && prompt.isNotBlank() && (explicitImage || (s.canCreateImages && looksLikeImageRequest(prompt)))
 
         val threadId = ensureThread(prompt.ifBlank { s.draftFiles.firstOrNull()?.name ?: "Image" })
         if (editOf != null) {
@@ -423,6 +489,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(draftImages = emptyList(), draftFiles = emptyList()) }
         mutateThread(threadId) { it.copy(messages = it.messages + message, updatedAt = now()) }
 
+        if (media != null) {
+            runMedia(threadId, media.first, media.second)
+            return
+        }
         if (imageRequest) {
             generateImage(threadId)
             return
@@ -442,8 +512,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.generating) return
         val lastUser = thread.messages.indexOfLast { it.role == Role.User }
         if (lastUser < 0) return
+        val user = thread.messages[lastUser]
+        val media = if (thread.messages.getOrNull(lastUser + 1)?.model == ON_DEVICE && !user.imageRequest) {
+            mediaPlan(user.text, user.images, user.files, thread.messages.take(lastUser))
+        } else null
         mutateThread(thread.id) { it.copy(messages = it.messages.take(lastUser + 1)) }
-        if (thread.messages[lastUser].imageRequest) generateImage(thread.id) else generate(thread.id)
+        when {
+            media != null -> runMedia(thread.id, media.first, media.second)
+            user.imageRequest -> generateImage(thread.id)
+            else -> generate(thread.id)
+        }
     }
 
     fun stop() {
@@ -555,6 +633,133 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---------------------------------------------------------------- on-device media editing
+
+    private data class MediaSources(val images: List<String>, val files: List<FileAttachment>)
+
+    /**
+     * Decides whether a message is an on-device edit ("resize to 1080", "convert to PDF",
+     * "compress this video to 720p") of the attached files — or, with nothing attached,
+     * of the files in the last few messages. Returns null for everything else.
+     */
+    private fun mediaPlan(
+        prompt: String,
+        images: List<String>,
+        files: List<FileAttachment>,
+        history: List<ChatMessage>
+    ): Pair<MediaSources, List<MediaOp>>? {
+        val p = prompt.trim().lowercase()
+        if (p.isEmpty() || p.startsWith("/") ||
+            Regex("^(how|what|why|when|where|which|who|explain|describe|summari[sz]e|tell me|translate)\\b").containsMatchIn(p)
+        ) return null
+        val sources = if (images.isNotEmpty() || files.isNotEmpty()) MediaSources(images, files)
+        else history.takeLast(4).lastOrNull { m -> m.images.isNotEmpty() || m.files.isNotEmpty() }
+            ?.let { MediaSources(it.images, it.files) } ?: return null
+        val ops = MediaTools.parse(
+            prompt,
+            hasImages = sources.images.isNotEmpty(),
+            hasPdf = sources.files.any { it.isPdf },
+            hasVideo = sources.files.any { it.mime.startsWith("video/") },
+            hasText = sources.files.any { !it.isBinary }
+        ) ?: return null
+        return sources to ops
+    }
+
+    private fun runMedia(threadId: String, sources: MediaSources, ops: List<MediaOp>) {
+        val reply = ChatMessage(role = Role.Assistant, text = "", status = MessageStatus.Streaming, model = ON_DEVICE)
+        mutateThread(threadId) { it.copy(messages = it.messages + reply) }
+        _state.update { it.copy(generating = true) }
+        generation = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) { processMedia(sources, ops) }
+                val (imageIds, files) = withContext(Dispatchers.IO) {
+                    result.images.map { b64 -> newId().also { attachments.save(it, b64) } } to
+                        result.files.map { f ->
+                            val id = newId()
+                            attachments.save(id, Base64.encodeToString(f.bytes, Base64.NO_WRAP))
+                            FileAttachment(f.name, "", f.mime, id, f.bytes.size.toLong())
+                        }
+                }
+                updateMessage(threadId, reply.id) {
+                    it.copy(text = result.summary, images = imageIds, files = files, status = MessageStatus.Done)
+                }
+            } catch (ex: CancellationException) {
+                updateMessage(threadId, reply.id) { it.copy(status = MessageStatus.Stopped) }
+            } catch (ex: Throwable) {
+                updateMessage(threadId, reply.id) {
+                    it.copy(
+                        text = (ex.message ?: "Couldn't edit that file.") +
+                            if (ex is OutOfMemoryError) " The file is too large to edit on this phone." else "",
+                        status = MessageStatus.Error
+                    )
+                }
+            } finally {
+                _state.update { it.copy(generating = false) }
+            }
+        }
+    }
+
+    private suspend fun processMedia(src: MediaSources, ops: List<MediaOp>): MediaResult {
+        val app = getApplication<Application>()
+        val label = MediaTools.describe(ops)
+        fun kb(n: Int) = if (n >= 1024 * 1024) String.format(Locale.US, "%.1f MB", n / (1024.0 * 1024)) else "${n / 1024} KB"
+
+        src.files.firstOrNull { it.mime.startsWith("video/") }?.let { video ->
+            val b64 = video.blobId?.let { attachments.loadBase64(it) } ?: throw IOException("${video.name} is no longer on this phone.")
+            val input = File(app.cacheDir, "jarvis_in_${now()}." + video.name.substringAfterLast('.', "mp4"))
+            try {
+                withContext(Dispatchers.IO) { input.writeBytes(Base64.decode(b64, Base64.NO_WRAP)) }
+                val out = MediaTools.editVideo(app, input, ops)
+                return MediaResult(emptyList(), listOf(out),
+                    "Done on your phone — $label.\n\n**${out.name}** · ${kb(out.bytes.size)} (was ${kb(video.size.toInt())}). Tap Save or Share below.")
+            } finally {
+                input.delete()
+            }
+        }
+
+        val first = ops.first()
+        if (first == MediaOp.PdfToImages) {
+            val pdf = src.files.first { it.isPdf }
+            val b64 = pdf.blobId?.let { attachments.loadBase64(it) } ?: throw IOException("${pdf.name} is no longer on this phone.")
+            val pages = Attachments.renderPdfPages(app, b64, MAX_PDF_EXPORT_PAGES, 1600)
+            if (pages.isEmpty()) throw IOException("${pdf.name} has no pages I can render.")
+            return MediaResult(pages, emptyList(), "Done on your phone — ${pages.size} page image(s) from **${pdf.name}**." +
+                if (pages.size == MAX_PDF_EXPORT_PAGES) " (Only the first $MAX_PDF_EXPORT_PAGES pages.)" else "")
+        }
+        if (first == MediaOp.ToPdf) {
+            val bytes: ByteArray
+            val name: String
+            if (src.images.isNotEmpty()) {
+                val images = src.images.mapNotNull { id -> attachments.loadBase64(originalOf(id)) ?: attachments.loadBase64(id) }
+                bytes = MediaTools.imagesToPdf(images)
+                name = "JARVIS_${now()}.pdf"
+            } else {
+                val doc = src.files.first { !it.isBinary }
+                val text = doc.blobId?.let { attachments.loadBase64(it) } ?: doc.text
+                bytes = MediaTools.textToPdf(doc.name, text)
+                name = doc.name.substringBeforeLast('.') + ".pdf"
+            }
+            return MediaResult(emptyList(), listOf(OutputFile(name, "application/pdf", bytes)),
+                "Done on your phone — **$name** · ${kb(bytes.size)}. Tap Save or Share below.")
+        }
+
+        if (src.images.isEmpty()) throw IOException("Attach a photo, PDF or video to edit.")
+        val outputs = ArrayList<String>()
+        val details = ArrayList<String>()
+        for (id in src.images) {
+            val source = attachments.loadBase64(originalOf(id)) ?: attachments.loadBase64(id) ?: continue
+            val (b64, format) = MediaTools.editImage(source, ops)
+            val bytes = Base64.decode(b64, Base64.NO_WRAP)
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            outputs += b64
+            details += "${bounds.outWidth}×${bounds.outHeight} · ${format.uppercase()} · ${kb(bytes.size)}"
+        }
+        if (outputs.isEmpty()) throw IOException("The photos are no longer on this phone.")
+        return MediaResult(outputs, emptyList(),
+            "Done on your phone — $label.\n\n" + details.joinToString("\n") { "- $it" } + "\n\nTap an image to save or share it.")
+    }
+
     // ---------------------------------------------------------------- image creation
 
     private fun generateImage(threadId: String) {
@@ -567,8 +772,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(messages = it.messages + ChatMessage(
                     role = Role.Assistant,
                     status = MessageStatus.Error,
-                    text = "Image creation isn't set up. Open Settings → Image creation and choose Gemini or OpenAI " +
-                        "(your Ollama server can keep handling chat)."
+                    text = "Image creation isn't set up. Open Settings → Image creation and choose Gemini, OpenAI or a Local image server " +
+                        "(your Ollama server can keep handling chat). Resizing, converting and compressing photos, PDFs and videos " +
+                        "works on the phone without it."
                 ))
             }
             return
@@ -715,6 +921,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 - `/forget <number>` — remove one memory
                 - `/image <description>` — create an image
 
+                **Edit on your phone** (no AI or internet needed) — attach, then say:
+                - "resize to 1080" · "resize to 1920x1080" · "resize to 50%"
+                - "convert to png / jpg / webp" · "compress under 200 KB"
+                - "rotate left" · "flip" · "black and white" · "crop square / 16:9"
+                - "make a PDF" (photos or documents) · "PDF to images"
+                - Video: "compress to 720p" · "under 20 MB" · "trim from 0:05 to 0:30" · "extract audio" · "mute" · "convert to mp4"
+
                 **Tips**
                 - Long-press your message to edit and resend it.
                 - Tap **+** to attach photos and files — PDFs, Word, PowerPoint, Excel, text, code, audio, video. No limit on how many.
@@ -749,7 +962,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun deleteImagesOf(threads: List<ChatThread>) {
-        val ids = threads.flatMap { t -> t.messages.flatMap { m -> m.images + m.files.mapNotNull { it.blobId } } }
+        val ids = threads.flatMap { t -> t.messages.flatMap { m -> m.images + m.images.map(::originalOf) + m.files.mapNotNull { it.blobId } } }
         if (ids.isNotEmpty()) viewModelScope.launch(saveDispatcher) { ids.forEach { attachments.delete(it) } }
     }
 
@@ -791,5 +1004,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         private const val IMAGE_CONTEXT_MESSAGES = 6
         private const val MAX_IMAGE_SIDE = 1536
         private const val MAX_PDF_PAGES_AS_IMAGES = 40
+        private const val MAX_PDF_EXPORT_PAGES = 50
+        private const val MAX_ORIGINAL_BYTES = 20L * 1024 * 1024
+
+        /** Storage id of the full-quality original of an attached photo. */
+        fun originalOf(id: String) = id + "_orig"
     }
 }

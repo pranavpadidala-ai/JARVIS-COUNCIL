@@ -99,10 +99,10 @@ class MainActivity : ComponentActivity() {
 
     private fun shareImage(uri: android.net.Uri) {
         val send = Intent(Intent.ACTION_SEND)
-            .setType(contentResolver.getType(uri) ?: "image/*")
+            .setType(contentResolver.getType(uri) ?: "*/*")
             .putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(Intent.createChooser(send, "Share image"))
+        startActivity(Intent.createChooser(send, "Share"))
     }
 
     private fun share(text: String) {

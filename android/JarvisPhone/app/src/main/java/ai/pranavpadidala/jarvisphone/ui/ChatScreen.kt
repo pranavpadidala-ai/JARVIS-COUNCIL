@@ -813,14 +813,20 @@ private fun AttachedImage(id: String, viewModel: ChatViewModel, size: Int, onRem
 }
 
 @Composable
-private fun FileChip(file: FileAttachment, onRemove: (() -> Unit)?, modifier: Modifier = Modifier) {
+private fun FileChip(
+    file: FileAttachment,
+    onRemove: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    onSave: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null
+) {
     Row(
         modifier
-            .widthIn(max = 260.dp)
+            .widthIn(max = if (onSave != null) 320.dp else 260.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(JarvisColors.Surface)
             .border(1.dp, JarvisColors.Border, RoundedCornerShape(14.dp))
-            .padding(start = 10.dp, end = if (onRemove == null) 12.dp else 2.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 10.dp, end = if (onRemove == null && onSave == null) 12.dp else 2.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -845,6 +851,16 @@ private fun FileChip(file: FileAttachment, onRemove: (() -> Unit)?, modifier: Mo
         Column(Modifier.weight(1f, fill = false)) {
             Text(file.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
             Text(fileSubtitle(file), fontSize = 11.sp, color = JarvisColors.TextSecondary)
+        }
+        if (onSave != null) {
+            IconButton(onClick = onSave, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Outlined.Download, contentDescription = "Save", modifier = Modifier.size(18.dp))
+            }
+        }
+        if (onShare != null) {
+            IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Outlined.Share, contentDescription = "Share", modifier = Modifier.size(18.dp))
+            }
         }
         if (onRemove != null) {
             IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
@@ -1131,6 +1147,15 @@ private fun AssistantMessage(
         }
         message.images.forEach { id ->
             CreatedImage(id, viewModel, onClick = { onOpenImage(id) })
+        }
+        message.files.forEach { file ->
+            FileChip(
+                file,
+                onRemove = null,
+                modifier = Modifier.padding(top = 8.dp),
+                onSave = { viewModel.saveFile(file, platform.shareImage) },
+                onShare = { viewModel.shareFile(file, platform.shareImage) }
+            )
         }
         if (message.status == MessageStatus.Stopped) {
             Text("Stopped", fontSize = 12.sp, color = JarvisColors.TextTertiary, modifier = Modifier.padding(top = 4.dp))
