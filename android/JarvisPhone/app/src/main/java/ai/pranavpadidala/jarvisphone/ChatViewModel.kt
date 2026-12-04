@@ -3,70 +3,55 @@ package ai.pranavpadidala.jarvisphone
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.UUID
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
 
-enum class ConnectionState { NotPaired, Checking, Online, Offline }
 enum class Screen { Chat, Settings }
 
 data class UiState(
     val threads: List<ChatThread> = emptyList(),
     val currentThreadId: String? = null,
     val screen: Screen = Screen.Chat,
-    val connection: ConnectionState = ConnectionState.NotPaired,
-    val connectionMessage: String = "",
-    val config: BridgeConfigStore.Config? = null,
-    val pendingCount: Int = 0
+    val config: AiConfig? = null,
+    val generating: Boolean = false,
+    val memories: List<String> = emptyList()
 ) {
     val currentThread: ChatThread? get() = threads.firstOrNull { it.id == currentThreadId }
 }
 
+/**
+ * Everything happens on the phone: chats, memory and calls to the AI provider.
+ * The phone app is fully independent of the laptop app.
+ */
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ChatRepository(application)
-    private val configStore = BridgeConfigStore(application)
+    private val configStore = AiConfigStore(application)
+    private val memoryStore = MemoryStore(application)
+    private val saveDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
-    private var pollJob: Job? = null
-    // Single thread so encrypted saves are written in order.
-    private val saveDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+
+    private var generation: Job? = null
+    private var activeClient: AiClient? = null
 
     init {
-        val threads = sorted(repository.load())
-        val config = try {
-            configStore.load()
-        } catch (_: Exception) {
-            configStore.clear()
-            null
-        }
+        val config = configStore.load()
         _state.value = UiState(
-            threads = threads,
+            threads = sorted(repository.load()),
             config = config,
-            connection = if (config == null) ConnectionState.NotPaired else ConnectionState.Checking,
             screen = if (config == null) Screen.Settings else Screen.Chat,
-            pendingCount = threads.sumOf { t -> t.messages.count { it.isPending } }
+            memories = memoryStore.load()
         )
-    }
-
-    // ---------------------------------------------------------------- lifecycle
-
-    /** Poll the laptop only while the app is visible. */
-    fun setForeground(foreground: Boolean) {
-        pollJob?.cancel()
-        if (!foreground) return
-        pollJob = viewModelScope.launch {
-            while (isActive) {
-                refresh()
-                delay(if (_state.value.pendingCount > 0) 3_000L else 20_000L)
-            }
-        }
     }
 
     // ---------------------------------------------------------------- navigation
@@ -77,9 +62,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.config != null) _state.update { it.copy(screen = Screen.Chat) }
     }
 
-    fun newChat() = _state.update { it.copy(currentThreadId = null, screen = Screen.Chat) }
+    fun newChat() {
+        if (_state.value.generating) stop()
+        _state.update { it.copy(currentThreadId = null, screen = Screen.Chat) }
+    }
 
-    fun openThread(id: String) = _state.update { it.copy(currentThreadId = id, screen = Screen.Chat) }
+    fun openThread(id: String) {
+        if (_state.value.generating) stop()
+        _state.update { it.copy(currentThreadId = id, screen = Screen.Chat) }
+    }
 
     fun renameThread(id: String, title: String) {
         val clean = title.trim().take(80)
@@ -89,6 +80,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun togglePin(id: String) = mutateThread(id) { it.copy(pinned = !it.pinned) }
 
     fun deleteThread(id: String) {
+        if (_state.value.currentThreadId == id && _state.value.generating) stop()
         _state.update { s ->
             s.copy(
                 threads = s.threads.filterNot { it.id == id },
@@ -98,176 +90,207 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         persist()
     }
 
-    // ---------------------------------------------------------------- pairing
+    // ---------------------------------------------------------------- settings
 
-    fun saveConnection(host: String, port: Int, token: String, onResult: (String?) -> Unit) {
-        val config = BridgeConfigStore.Config(host.trim(), port, token.trim())
-        val error = when {
-            !BridgeClient.isTailscaleIpv4(config.host) -> "Use the laptop's Tailscale IPv4 address (100.64.x.x to 100.127.x.x)."
-            config.port !in 1024..65535 -> "Enter a port from 1024 to 65535."
-            config.token.toByteArray(Charsets.UTF_8).size < 32 -> "The bridge token must be at least 32 characters."
-            else -> null
-        }
+    /** Validates, tests with a tiny request, and saves the provider settings. */
+    fun saveConfig(config: AiConfig, onResult: (String?) -> Unit) {
+        val error = validate(config)
         if (error != null) {
             onResult(error)
             return
         }
-        _state.update { it.copy(connection = ConnectionState.Checking, connectionMessage = "Connecting…") }
         viewModelScope.launch {
             try {
-                BridgeClient(config).health()
+                AiClient(config).stream("Reply with the single word: ready", listOf(Turn(Role.User, "ping"))) {}
                 configStore.save(config)
-                _state.update {
-                    it.copy(config = config, connection = ConnectionState.Online, connectionMessage = "Connected", screen = Screen.Chat)
-                }
+                _state.update { it.copy(config = config, screen = Screen.Chat) }
                 onResult(null)
-                refresh()
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
-                _state.update { it.copy(connection = ConnectionState.Offline, connectionMessage = ex.message ?: "Connection failed") }
-                onResult("Couldn't reach JARVIS: " + (ex.message ?: ex.javaClass.simpleName))
+                onResult("Couldn't reach the AI: " + (ex.message ?: ex.javaClass.simpleName))
             }
         }
     }
 
-    fun forgetConnection() {
+    fun forgetConfig() {
         configStore.clear()
-        _state.update {
-            it.copy(config = null, connection = ConnectionState.NotPaired, connectionMessage = "", screen = Screen.Settings)
+        _state.update { it.copy(config = null, screen = Screen.Settings) }
+    }
+
+    fun deleteMemory(index: Int) {
+        val updated = _state.value.memories.filterIndexed { i, _ -> i != index }
+        setMemories(updated)
+    }
+
+    private fun validate(config: AiConfig): String? {
+        if (config.model.isBlank()) return "Enter a model name."
+        if (config.provider.needsKey && config.apiKey.isBlank()) return "Enter your ${config.provider.label} API key."
+        if (config.provider.needsUrl) {
+            val url = config.baseUrl.trim()
+            if (!url.startsWith("http://") && !url.startsWith("https://")) return "Enter the server address, starting with http:// or https://."
+            if (url.contains("100.x.y.z") || url.contains("your-server.example.com")) return "Replace the example address with your server's address."
         }
+        return null
     }
 
     // ---------------------------------------------------------------- messaging
 
     fun send(text: String) {
         val prompt = text.trim()
-        if (prompt.isEmpty()) return
-        val config = _state.value.config ?: run { openSettings(); return }
-
-        val existing = _state.value.currentThread
-        val id: String = if (existing != null) {
-            existing.id
-        } else {
-            val thread = ChatThread(title = ChatRepository.suggestTitle(prompt))
-            _state.update { it.copy(threads = listOf(thread) + it.threads, currentThreadId = thread.id) }
-            thread.id
+        if (prompt.isEmpty() || _state.value.generating) return
+        if (_state.value.config == null) {
+            openSettings()
+            return
         }
 
-        val requestId = UUID.randomUUID().toString()
-        val message = ChatMessage(role = Role.User, text = prompt.take(2000), requestId = requestId, status = DeliveryStatus.Sending)
-        mutateThread(id) { it.copy(messages = it.messages + message, updatedAt = System.currentTimeMillis()) }
+        val threadId = ensureThread(prompt)
+        mutateThread(threadId) { it.copy(messages = it.messages + ChatMessage(role = Role.User, text = prompt), updatedAt = now()) }
 
-        viewModelScope.launch {
-            try {
-                val command = BridgeClient(config).enqueue(requestId, message.text)
-                updateMessage(message.id) { it.copy(commandId = command.id, status = DeliveryStatus.Queued) }
-                _state.update { it.copy(connection = ConnectionState.Online) }
-                restartFastPolling()
-            } catch (ex: Exception) {
-                updateMessage(message.id) { it.copy(status = DeliveryStatus.SendFailed) }
-                _state.update { it.copy(connection = ConnectionState.Offline, connectionMessage = ex.message ?: "Offline") }
-            }
+        val local = handleLocalCommand(prompt)
+        if (local != null) {
+            mutateThread(threadId) { it.copy(messages = it.messages + ChatMessage(role = Role.Assistant, text = local, model = "on-device")) }
+            return
         }
+        generate(threadId)
     }
 
-    fun retry(messageId: String) {
-        val message = findMessage(messageId) ?: return
-        val threadId = _state.value.threads.firstOrNull { t -> t.messages.any { it.id == messageId } }?.id ?: return
-        // Drop the failed attempt (and any error reply after it) and send again.
-        mutateThread(threadId) { thread ->
-            val index = thread.messages.indexOfFirst { it.id == messageId }
-            thread.copy(messages = thread.messages.take(index))
-        }
-        _state.update { it.copy(currentThreadId = threadId) }
-        send(message.text)
+    /** Replace the last reply with a new one. */
+    fun regenerate() {
+        val thread = _state.value.currentThread ?: return
+        if (_state.value.generating) return
+        val lastUser = thread.messages.indexOfLast { it.role == Role.User }
+        if (lastUser < 0) return
+        mutateThread(thread.id) { it.copy(messages = it.messages.take(lastUser + 1)) }
+        generate(thread.id)
     }
 
-    fun cancel(messageId: String) {
-        val message = findMessage(messageId) ?: return
+    fun stop() {
+        generation?.cancel()
+        activeClient?.abort()
+    }
+
+    private fun generate(threadId: String) {
         val config = _state.value.config ?: return
-        val commandId = message.commandId ?: return
-        viewModelScope.launch {
+        val thread = _state.value.threads.first { it.id == threadId }
+        val history = thread.messages
+            .filter { it.status == MessageStatus.Done && !(it.role == Role.Assistant && it.model == "on-device") }
+            .takeLast(MAX_CONTEXT_MESSAGES)
+            .map { Turn(it.role, it.text) }
+        val reply = ChatMessage(role = Role.Assistant, text = "", status = MessageStatus.Streaming, model = config.model)
+        mutateThread(threadId) { it.copy(messages = it.messages + reply) }
+
+        val client = AiClient(config)
+        activeClient = client
+        _state.update { it.copy(generating = true) }
+        generation = viewModelScope.launch {
+            val buffer = StringBuilder()
+            var lastPush = 0L
             try {
-                BridgeClient(config).cancel(commandId)
-                updateMessage(messageId) { it.copy(status = DeliveryStatus.Cancelled) }
+                client.stream(systemPrompt(), history) { delta ->
+                    synchronized(buffer) { buffer.append(delta) }
+                    val t = System.currentTimeMillis()
+                    if (t - lastPush > 50) {
+                        lastPush = t
+                        val snapshot = synchronized(buffer) { buffer.toString() }
+                        updateMessage(threadId, reply.id, save = false) { it.copy(text = snapshot) }
+                    }
+                }
+                val finalText = synchronized(buffer) { buffer.toString() }.ifBlank { "(The model returned an empty reply.)" }
+                updateMessage(threadId, reply.id) { it.copy(text = finalText, status = MessageStatus.Done) }
+            } catch (ex: CancellationException) {
+                updateMessage(threadId, reply.id) { it.copy(text = synchronized(buffer) { buffer.toString() }, status = MessageStatus.Stopped) }
             } catch (ex: Exception) {
-                _state.update { it.copy(connectionMessage = "Couldn't cancel: " + (ex.message ?: "error")) }
-                refresh()
+                if (generation?.isCancelled == true) {
+                    updateMessage(threadId, reply.id) { it.copy(text = synchronized(buffer) { buffer.toString() }, status = MessageStatus.Stopped) }
+                } else {
+                    updateMessage(threadId, reply.id) {
+                        it.copy(text = ex.message ?: "Something went wrong.", status = MessageStatus.Error)
+                    }
+                }
+            } finally {
+                if (activeClient === client) activeClient = null
+                _state.update { it.copy(generating = false) }
             }
         }
     }
 
-    fun refresh() {
-        val config = _state.value.config ?: return
-        viewModelScope.launch {
-            try {
-                val remote = BridgeClient(config).list().associateBy { it.requestId }
-                _state.update { it.copy(connection = ConnectionState.Online, connectionMessage = "Connected") }
-                reconcile(remote)
-            } catch (ex: Exception) {
-                _state.update { it.copy(connection = ConnectionState.Offline, connectionMessage = ex.message ?: "Laptop unreachable") }
+    private fun systemPrompt(): String {
+        val date = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", Locale.getDefault()).format(Date())
+        val memories = _state.value.memories
+        return buildString {
+            append("You are JARVIS, a helpful, concise personal AI assistant running in the user's phone app. ")
+            append("Answer clearly, use Markdown for structure when useful, and say when you are unsure. ")
+            append("You cannot browse the web, open files or control devices from the phone. ")
+            append("Current local date and time: $date.")
+            if (memories.isNotEmpty()) {
+                append("\n\nThings the user asked you to remember:\n")
+                memories.forEach { append("- ").append(it).append('\n') }
             }
         }
     }
 
-    private fun reconcile(remote: Map<String, RemoteCommand>) {
-        var changed = false
-        val threads = _state.value.threads.map { thread ->
-            val updated = mutableListOf<ChatMessage>()
-            var threadChanged = false
-            for (message in thread.messages) {
-                val command = message.requestId?.let { remote[it] }
-                if (message.role != Role.User || command == null ||
-                    message.status !in setOf(DeliveryStatus.Queued, DeliveryStatus.Processing, DeliveryStatus.Sending)
-                ) {
-                    updated += message
-                    continue
+    /** /remember, /memories, /forget and /help are handled on the phone without calling the AI. */
+    private fun handleLocalCommand(prompt: String): String? {
+        val lower = prompt.lowercase()
+        return when {
+            lower.startsWith("/remember ") -> {
+                val fact = prompt.substringAfter(' ').trim()
+                if (fact.isEmpty()) "Usage: /remember followed by a fact."
+                else {
+                    setMemories(_state.value.memories + fact.take(500))
+                    "Saved to memory on this phone. I'll use it in future chats. Use /memories to review."
                 }
-                val newStatus = when (command.status.lowercase()) {
-                    "queued" -> DeliveryStatus.Queued
-                    "processing" -> DeliveryStatus.Processing
-                    "completed" -> DeliveryStatus.Completed
-                    "failed" -> DeliveryStatus.Failed
-                    "cancelled" -> DeliveryStatus.Cancelled
-                    else -> message.status
-                }
-                updated += message.copy(status = newStatus, commandId = command.id)
-                if (newStatus == DeliveryStatus.Completed || newStatus == DeliveryStatus.Failed) {
-                    updated += ChatMessage(
-                        role = Role.Assistant,
-                        text = command.result ?: if (newStatus == DeliveryStatus.Failed) "JARVIS couldn't complete this request." else "(No reply text)",
-                        isError = newStatus == DeliveryStatus.Failed
-                    )
-                }
-                if (newStatus != message.status) threadChanged = true
             }
-            if (threadChanged) {
-                changed = true
-                thread.copy(messages = updated, updatedAt = System.currentTimeMillis())
-            } else thread
+            lower == "/memories" -> {
+                val facts = _state.value.memories
+                if (facts.isEmpty()) "You haven't taught me anything yet. Use /remember followed by a fact."
+                else "**What I remember** (remove one with /forget followed by its number):\n\n" +
+                    facts.mapIndexed { i, fact -> "${i + 1}. $fact" }.joinToString("\n")
+            }
+            lower.startsWith("/forget ") -> {
+                val index = prompt.substringAfter(' ').trim().toIntOrNull()?.minus(1)
+                val facts = _state.value.memories
+                if (index == null || index !in facts.indices) "No memory with that number. Use /memories to see the list."
+                else {
+                    setMemories(facts.filterIndexed { i, _ -> i != index })
+                    "Forgot: ${facts[index]}"
+                }
+            }
+            lower == "/help" || lower == "/" -> """
+                **Commands**
+                - `/remember <fact>` — save something about you
+                - `/memories` — list what I remember
+                - `/forget <number>` — remove one memory
+
+                Everything else is answered by your configured AI (${_state.value.config?.provider?.label ?: "not set"}).
+            """.trimIndent()
+            else -> null
         }
-        if (changed) {
-            _state.update { it.copy(threads = sorted(threads)) }
-            persist()
-        }
+    }
+
+    private fun setMemories(facts: List<String>) {
+        _state.update { it.copy(memories = facts) }
+        viewModelScope.launch(saveDispatcher) { runCatching { memoryStore.save(facts) } }
     }
 
     // ---------------------------------------------------------------- helpers
 
-    private fun restartFastPolling() {
-        if (pollJob?.isActive == true) setForeground(true)
+    private fun ensureThread(prompt: String): String {
+        _state.value.currentThread?.let { return it.id }
+        val thread = ChatThread(title = ChatRepository.suggestTitle(prompt))
+        _state.update { it.copy(threads = listOf(thread) + it.threads, currentThreadId = thread.id) }
+        return thread.id
     }
 
-    private fun findMessage(id: String): ChatMessage? =
-        _state.value.threads.asSequence().flatMap { it.messages.asSequence() }.firstOrNull { it.id == id }
-
-    private fun updateMessage(id: String, transform: (ChatMessage) -> ChatMessage) {
+    private fun updateMessage(threadId: String, messageId: String, save: Boolean = true, transform: (ChatMessage) -> ChatMessage) {
         _state.update { s ->
             s.copy(threads = s.threads.map { t ->
-                if (t.messages.none { it.id == id }) t
-                else t.copy(messages = t.messages.map { if (it.id == id) transform(it) else it })
+                if (t.id != threadId) t
+                else t.copy(messages = t.messages.map { if (it.id == messageId) transform(it) else it })
             })
         }
-        persist()
+        if (save) persist()
     }
 
     private fun mutateThread(id: String, transform: (ChatThread) -> ChatThread) {
@@ -276,18 +299,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun persist() {
-        _state.update { s -> s.copy(pendingCount = s.threads.sumOf { t -> t.messages.count { it.isPending } }) }
         val snapshot = _state.value.threads
-        viewModelScope.launch(saveDispatcher) {
-            runCatching { repository.save(snapshot) }
-        }
-    }
-
-    override fun onCleared() {
-        saveDispatcher.close()
-        super.onCleared()
+        viewModelScope.launch(saveDispatcher) { runCatching { repository.save(snapshot) } }
     }
 
     private fun sorted(threads: List<ChatThread>) =
         threads.sortedWith(compareByDescending<ChatThread> { it.pinned }.thenByDescending { it.updatedAt })
+
+    private fun now() = System.currentTimeMillis()
+
+    override fun onCleared() {
+        stop()
+        saveDispatcher.close()
+        super.onCleared()
+    }
+
+    private companion object {
+        const val MAX_CONTEXT_MESSAGES = 30
+    }
 }

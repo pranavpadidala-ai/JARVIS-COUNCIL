@@ -2,11 +2,14 @@
 
 package ai.pranavpadidala.jarvisphone.ui
 
+import ai.pranavpadidala.jarvisphone.AiConfig
 import ai.pranavpadidala.jarvisphone.ChatViewModel
-import ai.pranavpadidala.jarvisphone.ConnectionState
+import ai.pranavpadidala.jarvisphone.Provider
 import ai.pranavpadidala.jarvisphone.UiState
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
@@ -29,27 +33,28 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Pair the phone with the laptop's JARVIS phone bridge. */
+/** Choose the AI the phone talks to directly. No laptop is involved. */
 @Composable
 fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
-    val paired = state.config != null
-    var host by remember { mutableStateOf(state.config?.host ?: "") }
-    var port by remember { mutableStateOf(state.config?.port?.toString() ?: "47821") }
-    var token by remember { mutableStateOf(state.config?.token ?: "") }
-    var showToken by remember { mutableStateOf(false) }
+    val configured = state.config != null
+    var provider by remember { mutableStateOf(state.config?.provider ?: Provider.Gemini) }
+    var model by remember { mutableStateOf(state.config?.model ?: provider.defaultModel) }
+    var baseUrl by remember { mutableStateOf(state.config?.baseUrl ?: "") }
+    var apiKey by remember { mutableStateOf(state.config?.apiKey ?: "") }
+    var showKey by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    BackHandler(enabled = paired) { viewModel.closeSettings() }
+    BackHandler(enabled = configured) { viewModel.closeSettings() }
 
     Scaffold(
         containerColor = JarvisColors.Background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = JarvisColors.Background),
-                title = { Text(if (paired) "Laptop connection" else "Connect to your laptop") },
+                title = { Text(if (configured) "Settings" else "Set up JARVIS") },
                 navigationIcon = {
-                    if (paired) {
+                    if (configured) {
                         IconButton(onClick = viewModel::closeSettings) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                         }
@@ -71,52 +76,71 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text("JARVIS on your phone", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        if (state.connection == ConnectionState.Online) "Connected" else "Talks to JARVIS on your laptop",
-                        fontSize = 13.sp,
-                        color = if (state.connection == ConnectionState.Online) JarvisColors.Success else JarvisColors.TextSecondary
-                    )
+                    Text("Works on its own — no laptop needed", fontSize = 13.sp, color = JarvisColors.TextSecondary)
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(JarvisColors.Surface)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("How it works", fontWeight = FontWeight.SemiBold)
-                Step("1", "Install Tailscale on your laptop and phone and sign in to the same account.")
-                Step("2", "On the laptop, run scripts\\Configure-JarvisPhoneBridge.ps1 once. It shows the address and token.")
-                Step("3", "Enter them below. The token is encrypted with Android Keystore on this phone.")
-                Step("4", "Every request you send waits for your approval in JARVIS on the laptop.")
+            SectionTitle("AI provider")
+            Provider.entries.forEach { option ->
+                ProviderOption(
+                    provider = option,
+                    selected = option == provider,
+                    onClick = {
+                        if (provider != option) {
+                            provider = option
+                            model = option.defaultModel
+                            baseUrl = if (option.needsUrl) "" else option.defaultBaseUrl
+                            apiKey = ""
+                            error = null
+                        }
+                    }
+                )
             }
 
-            Spacer(Modifier.height(20.dp))
-            Field("Laptop Tailscale address", host, { host = it; error = null }, "100.x.y.z", KeyboardType.Uri)
-            Field("Port", port, { port = it.filter(Char::isDigit).take(5); error = null }, "47821", KeyboardType.Number)
+            SectionTitle("Connection")
+            if (provider.needsUrl) {
+                Field(
+                    label = "Server address",
+                    value = baseUrl,
+                    onChange = { baseUrl = it.trim(); error = null },
+                    placeholder = provider.defaultBaseUrl,
+                    keyboard = KeyboardType.Uri
+                )
+                Text(
+                    if (provider == Provider.Ollama)
+                        "Your Ollama server, for example an Oracle Cloud VM reached over Tailscale (http://100.x.y.z:11434) or behind HTTPS."
+                    else
+                        "Base URL ending in /v1, for example vLLM, LM Studio, OmniRoute or OpenRouter.",
+                    fontSize = 12.sp,
+                    color = JarvisColors.TextTertiary,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
+            Field("Model", model, { model = it.trim(); error = null }, provider.defaultModel.ifBlank { "model name" }, KeyboardType.Text)
             Field(
-                label = "Bridge token",
-                value = token,
-                onChange = { token = it; error = null },
-                placeholder = "Paste the token from your laptop",
+                label = if (provider.needsKey) "API key" else "API key (optional)",
+                value = apiKey,
+                onChange = { apiKey = it.trim(); error = null },
+                placeholder = if (provider.needsKey) "Paste your key" else "Only if your server requires one",
                 keyboard = KeyboardType.Password,
-                visual = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                visual = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailing = {
-                    IconButton(onClick = { showToken = !showToken }) {
+                    IconButton(onClick = { showKey = !showKey }) {
                         Icon(
-                            if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (showToken) "Hide token" else "Show token"
+                            if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showKey) "Hide key" else "Show key"
                         )
                     }
                 }
             )
+            Text(
+                "Keys are encrypted on this phone with Android Keystore and sent only to the provider you choose.",
+                fontSize = 12.sp,
+                color = JarvisColors.TextTertiary
+            )
 
             error?.let {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(it, color = JarvisColors.Danger, fontSize = 13.sp)
             }
 
@@ -124,12 +148,12 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
             Button(
                 onClick = {
                     busy = true
-                    viewModel.saveConnection(host, port.toIntOrNull() ?: 0, token) { result ->
+                    viewModel.saveConfig(AiConfig(provider, model, baseUrl, apiKey)) { result ->
                         busy = false
                         error = result
                     }
                 },
-                enabled = !busy && host.isNotBlank() && token.isNotBlank(),
+                enabled = !busy,
                 shape = RoundedCornerShape(28.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.TextPrimary, contentColor = Color(0xFF0D0D0D)),
                 modifier = Modifier
@@ -138,34 +162,88 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
             ) {
                 if (busy) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFF0D0D0D))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Testing…", fontSize = 16.sp)
                 } else {
-                    Text(if (paired) "Save and reconnect" else "Connect", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Save and test", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (configured) {
+                TextButton(onClick = viewModel::forgetConfig, modifier = Modifier.fillMaxWidth()) {
+                    Text("Remove saved provider and key", color = JarvisColors.Danger)
                 }
             }
 
-            if (paired) {
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = viewModel::forgetConnection, modifier = Modifier.fillMaxWidth()) {
-                    Text("Forget this laptop", color = JarvisColors.Danger)
+            SectionTitle("Memory")
+            if (state.memories.isEmpty()) {
+                Text(
+                    "Nothing saved yet. In a chat, type /remember followed by something about you.",
+                    fontSize = 13.sp,
+                    color = JarvisColors.TextSecondary
+                )
+            } else {
+                state.memories.forEachIndexed { index, fact ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(JarvisColors.Surface)
+                            .padding(start = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(fact, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { viewModel.deleteMemory(index) }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Forget", tint = JarvisColors.TextSecondary)
+                        }
+                    }
                 }
             }
-
-            Spacer(Modifier.height(24.dp))
-            Text(
-                "The bridge only accepts Tailscale addresses. Never expose it to the public internet or forward its port on your router.",
-                fontSize = 12.sp,
-                color = JarvisColors.TextTertiary
-            )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(32.dp))
         }
     }
 }
 
 @Composable
-private fun Step(number: String, text: String) {
-    Row {
-        Text(number, color = JarvisColors.Accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(20.dp))
-        Text(text, fontSize = 14.sp, color = JarvisColors.TextSecondary)
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = JarvisColors.TextSecondary,
+        modifier = Modifier.padding(top = 24.dp, bottom = 8.dp)
+    )
+}
+
+@Composable
+private fun ProviderOption(provider: Provider, selected: Boolean, onClick: () -> Unit) {
+    val subtitle = when (provider) {
+        Provider.Gemini -> "Cloud · needs a Gemini API key"
+        Provider.OpenAI -> "Cloud · needs an OpenAI API key"
+        Provider.Ollama -> "Your own server · e.g. Oracle Cloud free VM"
+        Provider.Compatible -> "Any server with an OpenAI-style API"
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) JarvisColors.Surface else Color.Transparent)
+            .border(1.dp, if (selected) JarvisColors.Accent else JarvisColors.Border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            colors = RadioButtonDefaults.colors(selectedColor = JarvisColors.Accent)
+        )
+        Spacer(Modifier.width(6.dp))
+        Column {
+            Text(provider.label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, fontSize = 12.sp, color = JarvisColors.TextSecondary)
+        }
     }
 }
 

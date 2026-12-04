@@ -23,8 +23,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 
 /**
- * JARVIS phone app: a ChatGPT/Claude-style chat client for the laptop's
- * queue-only phone bridge. Requests run only after approval on the laptop.
+ * JARVIS phone app: a ChatGPT/Claude-style chat app that talks directly to
+ * the AI provider chosen in Settings. It works independently of the laptop.
  */
 class MainActivity : ComponentActivity() {
     private val viewModel: ChatViewModel by viewModels()
@@ -71,13 +71,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        viewModel.setForeground(true)
-    }
-
     override fun onStop() {
-        viewModel.setForeground(false)
         tts?.stop()
         super.onStop()
     }

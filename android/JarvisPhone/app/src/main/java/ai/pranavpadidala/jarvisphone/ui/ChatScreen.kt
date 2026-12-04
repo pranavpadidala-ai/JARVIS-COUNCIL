@@ -5,11 +5,9 @@ package ai.pranavpadidala.jarvisphone.ui
 import ai.pranavpadidala.jarvisphone.ChatMessage
 import ai.pranavpadidala.jarvisphone.ChatThread
 import ai.pranavpadidala.jarvisphone.ChatViewModel
-import ai.pranavpadidala.jarvisphone.ConnectionState
-import ai.pranavpadidala.jarvisphone.DeliveryStatus
+import ai.pranavpadidala.jarvisphone.MessageStatus
 import ai.pranavpadidala.jarvisphone.Role
 import ai.pranavpadidala.jarvisphone.UiState
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -23,6 +21,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +31,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -108,7 +108,6 @@ private fun ChatShell(
                     state = state,
                     onMenu = { scope.launch { drawerState.open() } },
                     onNewChat = viewModel::newChat,
-                    onRefresh = viewModel::refresh,
                     onSettings = viewModel::openSettings
                 )
             },
@@ -124,6 +123,8 @@ private fun ChatShell(
                     }
                     Composer(
                         value = input,
+                        generating = state.generating,
+                        onStop = viewModel::stop,
                         onValueChange = onInputChange,
                         onSend = {
                             viewModel.send(input)
@@ -144,9 +145,9 @@ private fun ChatShell(
             ) {
                 val thread = state.currentThread
                 if (thread == null || thread.messages.isEmpty()) {
-                    EmptyState(state)
+                    EmptyState()
                 } else {
-                    MessageList(thread, viewModel, platform)
+                    MessageList(thread, viewModel, platform, state.generating)
                 }
             }
         }
@@ -173,7 +174,7 @@ private fun ChatShell(
             onDismissRequest = { deleteTarget = null },
             containerColor = JarvisColors.Surface,
             title = { Text("Delete chat?") },
-            text = { Text("This deletes \"${thread.title}\" from this phone. Your laptop's JARVIS memory is not affected.") },
+            text = { Text("This deletes \"${thread.title}\" from this phone.") },
             confirmButton = {
                 TextButton(onClick = { viewModel.deleteThread(thread.id); deleteTarget = null }) {
                     Text("Delete", color = JarvisColors.Danger)
@@ -191,7 +192,6 @@ private fun ChatTopBar(
     state: UiState,
     onMenu: () -> Unit,
     onNewChat: () -> Unit,
-    onRefresh: () -> Unit,
     onSettings: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -209,9 +209,12 @@ private fun ChatTopBar(
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("JARVIS", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(8.dp))
-                    StatusDot(state.connection)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("JARVIS", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        state.config?.let {
+                            Text(it.model, fontSize = 11.sp, color = JarvisColors.TextSecondary, maxLines = 1)
+                        }
+                    }
                     Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = JarvisColors.TextSecondary)
                 }
                 DropdownMenu(
@@ -222,26 +225,16 @@ private fun ChatTopBar(
                     DropdownMenuItem(
                         text = {
                             Column {
-                                Text(connectionLabel(state.connection), fontWeight = FontWeight.Medium)
-                                if (state.connectionMessage.isNotBlank() && state.connection == ConnectionState.Offline) {
-                                    Text(state.connectionMessage, fontSize = 12.sp, color = JarvisColors.TextSecondary)
-                                }
-                                state.config?.let {
-                                    Text("${it.host}:${it.port}", fontSize = 12.sp, color = JarvisColors.TextSecondary)
-                                }
+                                Text(state.config?.provider?.label ?: "No AI configured", fontWeight = FontWeight.Medium)
+                                state.config?.let { Text(it.model, fontSize = 12.sp, color = JarvisColors.TextSecondary) }
                             }
                         },
-                        leadingIcon = { Icon(Icons.Outlined.Computer, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
                         onClick = {},
                         enabled = false
                     )
                     DropdownMenuItem(
-                        text = { Text("Refresh") },
-                        leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
-                        onClick = { menuOpen = false; onRefresh() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Laptop connection") },
+                        text = { Text("Change model or provider") },
                         leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                         onClick = { menuOpen = false; onSettings() }
                     )
@@ -251,28 +244,6 @@ private fun ChatTopBar(
         actions = {
             IconButton(onClick = onNewChat) { Icon(Icons.Outlined.EditNote, contentDescription = "New chat") }
         }
-    )
-}
-
-private fun connectionLabel(state: ConnectionState) = when (state) {
-    ConnectionState.Online -> "Connected to your laptop"
-    ConnectionState.Checking -> "Connecting…"
-    ConnectionState.Offline -> "Laptop unreachable"
-    ConnectionState.NotPaired -> "Not paired"
-}
-
-@Composable
-private fun StatusDot(state: ConnectionState) {
-    val color = when (state) {
-        ConnectionState.Online -> JarvisColors.Success
-        ConnectionState.Checking -> JarvisColors.Warning
-        ConnectionState.Offline, ConnectionState.NotPaired -> JarvisColors.Danger
-    }
-    Box(
-        Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(color)
     )
 }
 
@@ -381,25 +352,19 @@ private fun ChatDrawer(
                     .padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(JarvisColors.SurfaceHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Outlined.Computer, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
+                JarvisAvatar(size = 34)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("My laptop", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusDot(state.connection)
-                        Spacer(Modifier.width(6.dp))
-                        Text(connectionLabel(state.connection), fontSize = 12.sp, color = JarvisColors.TextSecondary)
-                    }
+                    Text("Settings", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        state.config?.let { "${it.provider.label} · ${it.model}" } ?: "Choose an AI provider",
+                        fontSize = 12.sp,
+                        color = JarvisColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Icon(Icons.Outlined.Settings, contentDescription = "Connection settings", tint = JarvisColors.TextSecondary)
+                Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = JarvisColors.TextSecondary)
             }
         }
     }
@@ -446,7 +411,7 @@ private fun ThreadRow(
                 Spacer(Modifier.width(8.dp))
             }
             Text(thread.title, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (thread.messages.any { it.isPending }) {
+            if (thread.messages.any { it.status == MessageStatus.Streaming }) {
                 Spacer(Modifier.width(8.dp))
                 PulsingDot()
             }
@@ -489,7 +454,7 @@ private fun groupFor(thread: ChatThread): String {
 // ------------------------------------------------------------------ conversation
 
 @Composable
-private fun EmptyState(state: UiState) {
+private fun EmptyState() {
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val greeting = when {
         hour < 5 -> "Working late?"
@@ -509,15 +474,6 @@ private fun EmptyState(state: UiState) {
         Text(greeting, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text("What can I help with?", fontSize = 16.sp, color = JarvisColors.TextSecondary)
-        if (state.connection == ConnectionState.Offline) {
-            Spacer(Modifier.height(18.dp))
-            Text(
-                "Your laptop isn't reachable. Check that JARVIS and Tailscale are running on it.",
-                fontSize = 13.sp,
-                color = JarvisColors.Warning,
-                style = TextStyle(textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            )
-        }
     }
 }
 
@@ -538,8 +494,8 @@ fun JarvisAvatar(size: Int) {
 private fun SuggestionRow(onPick: (String) -> Unit) {
     val suggestions = listOf(
         Triple("Plan my day", "with my tasks and deadlines", "Help me plan my day. Ask me for my tasks and deadlines, then build a prioritised schedule."),
-        Triple("Check the markets", "NIFTY breadth and movers", "Give me a concise Indian market check: index levels, breadth, notable movers and key news."),
-        Triple("Research a topic", "and summarise sources", "Research the latest developments on a topic I choose and summarise them with sources. Ask me for the topic first."),
+        Triple("Explain a concept", "simply, with an example", "Explain a concept to me simply, with a worked example. Ask me which concept first."),
+        Triple("Write a message", "polite and to the point", "Help me write a short, polite message. Ask me who it's for and what it should say."),
         Triple("What do you remember", "about me?", "/memories")
     )
     LazyRow(
@@ -563,27 +519,31 @@ private fun SuggestionRow(onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun MessageList(thread: ChatThread, viewModel: ChatViewModel, platform: PlatformActions) {
+private fun MessageList(thread: ChatThread, viewModel: ChatViewModel, platform: PlatformActions, generating: Boolean) {
     val listState = rememberLazyListState()
     val messages = thread.messages
-    val lastStatus = messages.lastOrNull()?.status
-    LaunchedEffect(thread.id, messages.size, lastStatus) {
+    val lastLength = messages.lastOrNull()?.text?.length ?: 0
+    LaunchedEffect(thread.id, messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
+    LaunchedEffect(lastLength) {
+        // Keep the streaming reply in view, like ChatGPT does.
+        if (generating && messages.isNotEmpty()) listState.scrollToItem(messages.size - 1, Int.MAX_VALUE / 2)
+    }
+    val lastAssistant = messages.indexOfLast { it.role == Role.Assistant }
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        items(messages, key = { it.id }) { message ->
+        itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
             if (message.role == Role.User) {
-                UserMessage(message, onRetry = { viewModel.retry(message.id) }, onCancel = { viewModel.cancel(message.id) })
+                UserMessage(message)
             } else {
-                val previousUser = messages.subList(0, messages.indexOf(message)).lastOrNull { it.role == Role.User }
                 AssistantMessage(
                     message = message,
                     platform = platform,
-                    onRetry = previousUser?.let { user -> { viewModel.retry(user.id) } }
+                    onRegenerate = if (index == lastAssistant && !generating && message.model != "on-device") viewModel::regenerate else null
                 )
             }
         }
@@ -591,7 +551,7 @@ private fun MessageList(thread: ChatThread, viewModel: ChatViewModel, platform: 
 }
 
 @Composable
-private fun UserMessage(message: ChatMessage, onRetry: () -> Unit, onCancel: () -> Unit) {
+private fun UserMessage(message: ChatMessage) {
     val clipboard = LocalClipboardManager.current
     Column(
         Modifier
@@ -609,61 +569,11 @@ private fun UserMessage(message: ChatMessage, onRetry: () -> Unit, onCancel: () 
         ) {
             Text(message.text, fontSize = 16.sp, lineHeight = 23.sp)
         }
-        Spacer(Modifier.height(6.dp))
-        when (message.status) {
-            DeliveryStatus.Sending -> StatusLine("Sending…")
-            DeliveryStatus.Queued -> Row(verticalAlignment = Alignment.CenterVertically) {
-                PulsingDot()
-                Spacer(Modifier.width(8.dp))
-                Text("Waiting for approval on your laptop", fontSize = 12.sp, color = JarvisColors.TextSecondary)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    "Cancel",
-                    fontSize = 12.sp,
-                    color = JarvisColors.Accent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onCancel)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-            DeliveryStatus.SendFailed -> Text(
-                "Not sent · Tap to retry",
-                fontSize = 12.sp,
-                color = JarvisColors.Danger,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onRetry)
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-            DeliveryStatus.Cancelled -> StatusLine("Cancelled")
-            else -> Unit
-        }
-        AnimatedVisibility(visible = message.status == DeliveryStatus.Processing) {
-            ThinkingRow()
-        }
     }
 }
 
 @Composable
-private fun StatusLine(text: String) = Text(text, fontSize = 12.sp, color = JarvisColors.TextTertiary)
-
-@Composable
-private fun ThinkingRow() {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 18.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        PulsingDot(size = 12)
-        Spacer(Modifier.width(12.dp))
-        Text("JARVIS is working on your laptop…", fontSize = 15.sp, color = JarvisColors.TextSecondary)
-    }
-}
-
-@Composable
-private fun AssistantMessage(message: ChatMessage, platform: PlatformActions, onRetry: (() -> Unit)?) {
+private fun AssistantMessage(message: ChatMessage, platform: PlatformActions, onRegenerate: (() -> Unit)?) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -677,18 +587,40 @@ private fun AssistantMessage(message: ChatMessage, platform: PlatformActions, on
             .fillMaxWidth()
             .padding(top = 8.dp, bottom = 14.dp)
     ) {
-        if (message.isError) {
-            Text(message.text, fontSize = 15.sp, color = JarvisColors.Danger)
-        } else {
-            SelectionContainer { MarkdownText(message.text) }
-        }
-        Row(Modifier.padding(top = 4.dp).offset(x = (-12).dp)) {
-            ActionIcon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy, "Copy") {
-                clipboard.setText(AnnotatedString(message.text)); copied = true
+        when {
+            message.status == MessageStatus.Streaming && message.text.isEmpty() -> Row(
+                Modifier.padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PulsingDot(size = 12)
             }
-            ActionIcon(Icons.AutoMirrored.Outlined.VolumeUp, "Read aloud") { platform.speak(message.text) }
-            ActionIcon(Icons.Outlined.Share, "Share") { platform.share(message.text) }
-            if (onRetry != null) ActionIcon(Icons.Outlined.Refresh, "Ask again") { onRetry() }
+            message.status == MessageStatus.Error -> Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(JarvisColors.Danger.copy(alpha = 0.10f))
+                    .padding(12.dp)
+            ) {
+                Text(message.text, fontSize = 15.sp, color = JarvisColors.Danger)
+            }
+            else -> SelectionContainer {
+                MarkdownText(message.text + if (message.status == MessageStatus.Streaming) " ●" else "")
+            }
+        }
+        if (message.status == MessageStatus.Stopped) {
+            Text("Stopped", fontSize = 12.sp, color = JarvisColors.TextTertiary, modifier = Modifier.padding(top = 4.dp))
+        }
+        if (message.status != MessageStatus.Streaming) {
+            Row(Modifier.padding(top = 4.dp).offset(x = (-12).dp)) {
+                if (message.status != MessageStatus.Error) {
+                    ActionIcon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy, "Copy") {
+                        clipboard.setText(AnnotatedString(message.text)); copied = true
+                    }
+                    ActionIcon(Icons.AutoMirrored.Outlined.VolumeUp, "Read aloud") { platform.speak(message.text) }
+                    ActionIcon(Icons.Outlined.Share, "Share") { platform.share(message.text) }
+                }
+                if (onRegenerate != null) ActionIcon(Icons.Outlined.Refresh, "Regenerate") { onRegenerate() }
+            }
         }
     }
 }
@@ -723,6 +655,8 @@ private fun PulsingDot(size: Int = 8) {
 @Composable
 private fun Composer(
     value: String,
+    generating: Boolean,
+    onStop: () -> Unit,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
     onMic: () -> Unit,
@@ -746,8 +680,6 @@ private fun Composer(
                     listOf(
                         Triple("Remember something", "/remember ", false),
                         Triple("Show my memories", "/memories", true),
-                        Triple("List skills", "/skills", true),
-                        Triple("List agents", "/agents", true),
                         Triple("Help", "/help", true)
                     ).forEach { (label, command, sendNow) ->
                         DropdownMenuItem(
@@ -774,7 +706,18 @@ private fun Composer(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (value.isBlank()) {
+            if (generating) {
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier
+                        .padding(bottom = 4.dp)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(JarvisColors.TextPrimary)
+                ) {
+                    Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = Color(0xFF0D0D0D))
+                }
+            } else if (value.isBlank()) {
                 IconButton(onClick = onMic) {
                     Icon(Icons.Outlined.Mic, contentDescription = "Voice input", tint = JarvisColors.TextSecondary)
                 }
@@ -792,7 +735,7 @@ private fun Composer(
             }
         }
         Text(
-            "Requests run on your laptop after you approve them there.",
+            "JARVIS can make mistakes. Check important info.",
             fontSize = 11.sp,
             color = JarvisColors.TextTertiary,
             modifier = Modifier
