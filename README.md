@@ -184,7 +184,19 @@ The OmniRoute adapter rejects the `auto` alias and any model ID not present in t
 - **Abaqus diagnostics:** reports whether a supported Abaqus launcher is detected.
 - **Phone companion:** authenticated queue-only commands over Tailscale; the laptop user must type exact `YES` before a phone request executes.
 
-## Pair the Android phone companion
+## JARVIS phone app (independent)
+
+The Android app in `android/JarvisPhone` is a standalone ChatGPT/Claude-style chat app. It does **not** need the laptop: it talks directly to the AI you choose in its Settings — Google Gemini or OpenAI (with your API key), your own Ollama server (for example a free Oracle Cloud VM with up to 24 GB RAM, see [docs/phone-oracle-cloud.md](docs/phone-oracle-cloud.md)), or any OpenAI-compatible server.
+
+Features: dark chat UI, live streaming replies with Stop and Regenerate, Markdown with copyable code blocks, copy/read-aloud/share, a drawer of saved chats (search, long-press to pin, rename or delete), suggestion cards, voice input, and on-phone memory with `/remember`, `/memories` and `/forget <number>`. Provider settings, API keys, chats and memories are stored only on the phone, encrypted with Android Keystore. The phone app cannot use the laptop's tools (files, Office, desktop control, market feeds); those stay in the desktop app.
+
+To get an APK without Android Studio, run the "Android companion build" workflow in GitHub Actions and download the `jarvis-phone-debug-apk` artifact, or open `android/JarvisPhone` in Android Studio.
+
+## Optional: laptop phone bridge (legacy)
+
+The current phone app no longer uses this bridge. It remains in the desktop/console app for other clients and is off unless configured; the desktop sidebar shows "Phone inbox" only when `JARVIS_BRIDGE_BIND` is set.
+
+### Pair a client with the laptop bridge
 
 The phone companion sends text requests to the laptop over your private Tailscale network. It cannot execute a request by itself.
 
@@ -197,9 +209,7 @@ The phone companion sends text requests to the laptop over your private Tailscal
 
    This detects the laptop's Tailscale IPv4 address, creates a random 256-bit bearer token, reserves the local HTTP listener, and adds a Windows Firewall rule restricted to Tailscale addresses. It saves the bridge settings in your Windows user environment and prints the token once for pairing.
 3. Close and reopen JARVIS Command Center. The PHONE INBOX button in chat shows queued phone requests. The laptop user must review and explicitly approve each request before JARVIS runs it.
-4. Open `android/JarvisPhone` in Android Studio, build and install the app on your phone. Enter the laptop Tailscale IPv4 address, port `47821`, and the one-time displayed token. The app stores the token using Android Keystore encryption.
-
-The phone app looks and works like the ChatGPT/Claude mobile apps: a dark chat screen with a swipe-out drawer of saved chats (search, long-press to pin, rename or delete), Markdown replies with copy/read-aloud/share, suggestion cards, voice input and a pill-shaped message box. Each message you send appears as "Waiting for approval on your laptop" until you approve it in JARVIS on the laptop (sidebar → Phone inbox); the reply then appears in the chat automatically while the app is open. You can cancel a request that hasn't been approved yet. Chats are kept only on the phone, encrypted with an Android Keystore key. Each phone request is answered independently on the laptop, so include any needed context in the message. To get an APK without Android Studio, run the "Android companion build" workflow in GitHub Actions and download the `jarvis-phone-debug-apk` artifact.
+4. Enter the laptop Tailscale IPv4 address, port `47821` and the one-time displayed token in your bridge client.
 
 Do not expose the bridge through router port forwarding or a public reverse proxy. The bridge is disabled unless the laptop environment variables are configured. To disable it and remove the firewall/URL reservation, run this from an elevated PowerShell window:
 
@@ -281,7 +291,7 @@ dotnet run --project .\src\Council.App\Council.App.csproj
 
 Conversation content, explicit facts, and user-approved learned practices are encrypted with Windows DPAPI for the current Windows user. Learned practices are scoped to the current workspace path, never auto-inferred, and only added through `/learn`; repeated reinforcement increases confidence. They remain separate from `/remember` facts. The default conversation file is under `%LOCALAPPDATA%\JARVIS-Council\Memory`; override it with `JARVIS_MEMORY_PATH`. The default development task store is `%LOCALAPPDATA%\JARVIS\development-tasks.json`. Encrypted memory files are tied to the Windows user profile; do not expect them to decrypt under another account or on a non-Windows system.
 
-## Optional Android phone companion
+## Optional laptop phone bridge settings
 
 The phone bridge is disabled unless both `JARVIS_BRIDGE_BIND` and `JARVIS_BRIDGE_TOKEN` are configured. Install and connect Tailscale on the laptop and phone, then set the laptop's Tailscale IPv4 address and a random token of at least 32 UTF-8 bytes:
 
@@ -292,7 +302,7 @@ $env:JARVIS_BRIDGE_PORT = "47821"
 dotnet run --project .\src\Council.App\Council.App.csproj
 ```
 
-Enter the same address, port and token in the Android companion. The app stores the token encrypted with Android Keystore. Do not port-forward the bridge or expose it to the public internet. Phone requests are queued only; the laptop user must approve each request locally.
+Enter the same address, port and token in your bridge client (the JARVIS phone app does not use the bridge). Do not port-forward the bridge or expose it to the public internet. Phone requests are queued only; the laptop user must approve each request locally.
 
 ## Indian share-market monitoring
 

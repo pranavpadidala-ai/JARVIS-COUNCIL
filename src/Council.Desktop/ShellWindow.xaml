@@ -106,7 +106,7 @@
                          Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
-          <Button x:Name="PhoneInboxButton" Style="{StaticResource GhostButton}" Click="PhoneInbox_Click">
+          <Button x:Name="PhoneInboxButton" Style="{StaticResource GhostButton}" Click="PhoneInbox_Click" Visibility="Collapsed">
             <DockPanel>
               <Border x:Name="PhoneBadge" DockPanel.Dock="Right" Background="{StaticResource AccentBrush}"
                       CornerRadius="9" MinWidth="18" Height="18" Padding="5,0" Visibility="Collapsed">

@@ -162,11 +162,17 @@ public partial class ShellWindow : Window
             _session.StartNewConversation();
             SetStatus(_session.ProviderName, StatusKind.Ready);
             ModelPillText.Text = _session.ProviderName;
-            PhoneInboxButton.ToolTip = _session.PhoneBridgeStatus;
-            await RefreshPhoneInboxCountAsync();
-            _phoneRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-            _phoneRefreshTimer.Tick += async (_, _) => await RefreshPhoneInboxCountAsync();
-            _phoneRefreshTimer.Start();
+            // The phone app is independent; the optional laptop phone bridge only appears when configured.
+            var phoneBridgeConfigured = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JARVIS_BRIDGE_BIND"));
+            PhoneInboxButton.Visibility = phoneBridgeConfigured ? Visibility.Visible : Visibility.Collapsed;
+            if (phoneBridgeConfigured)
+            {
+                PhoneInboxButton.ToolTip = _session.PhoneBridgeStatus;
+                await RefreshPhoneInboxCountAsync();
+                _phoneRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                _phoneRefreshTimer.Tick += async (_, _) => await RefreshPhoneInboxCountAsync();
+                _phoneRefreshTimer.Start();
+            }
             _sessionReady.TrySetResult();
         }
         catch (Exception ex)
