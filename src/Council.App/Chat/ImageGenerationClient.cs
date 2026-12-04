@@ -8,28 +8,36 @@ namespace Council.App.Chat;
 public sealed record ImageGenerationResult(string Text, IReadOnlyList<AIImage> Images);
 
 /// <summary>
-/// Creates and edits images with Google Gemini image models or OpenAI GPT Image.
-/// Configure with JARVIS_IMAGE_PROVIDER (gemini|openai, optional), JARVIS_IMAGE_MODEL
-/// (optional) and the provider's existing GEMINI_API_KEY / OPENAI_API_KEY.
+/// Creates and edits images with Google Gemini image models, OpenAI GPT Image, or a
+/// local image server with an OpenAI-style API (for example LocalAI or
+/// stable-diffusion.cpp). Configure with JARVIS_IMAGE_PROVIDER (gemini|openai|local),
+/// JARVIS_IMAGE_MODEL (optional), GEMINI_API_KEY / OPENAI_API_KEY, and for local
+/// JARVIS_LOCAL_IMAGE_URL (e.g. http://localhost:8080/v1) and optional JARVIS_LOCAL_IMAGE_KEY.
 /// </summary>
 public sealed class ImageGenerationClient
 {
     public const string DefaultGeminiModel = "gemini-3.1-flash-image";
     public const string DefaultOpenAIModel = "gpt-image-2";
+    public const string DefaultLocalModel = "stablediffusion";
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
     private readonly bool _gemini;
     private readonly string _apiKey;
+    private readonly string _openAiBase;
+    private readonly bool _local;
 
-    private ImageGenerationClient(bool gemini, string apiKey, string model)
+    private ImageGenerationClient(bool gemini, string apiKey, string model, string? openAiBase = null, bool local = false)
     {
         _gemini = gemini;
         _apiKey = apiKey;
         Model = model;
+        _openAiBase = (openAiBase ?? "https://api.openai.com/v1").TrimEnd('/');
+        _local = local;
     }
 
     public string Model { get; }
-    public string ProviderName => _gemini ? "Gemini" : "OpenAI";
+    public string ProviderName => _gemini ? "Gemini" : _local ? "Local image server" : "OpenAI";
+    public bool IsLocal => _local;
 
     /// <summary>Returns a client from environment variables, or null with the reason.</summary>
     public static ImageGenerationClient? FromEnvironment(out string? problem)
@@ -39,6 +47,19 @@ public sealed class ImageGenerationClient
         var geminiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY");
         var openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
         var model = Environment.GetEnvironmentVariable("JARVIS_IMAGE_MODEL");
+        var localUrl = Environment.GetEnvironmentVariable("JARVIS_LOCAL_IMAGE_URL");
+
+        if (choice == "local" || (choice.Length == 0 && !string.IsNullOrWhiteSpace(localUrl) &&
+                                  string.IsNullOrWhiteSpace(geminiKey) && string.IsNullOrWhiteSpace(openAiKey)))
+        {
+            if (string.IsNullOrWhiteSpace(localUrl) || !Uri.TryCreate(localUrl.Trim(), UriKind.Absolute, out _))
+            {
+                problem = "Set JARVIS_LOCAL_IMAGE_URL to your local image server's OpenAI-style address, e.g. http://localhost:8080/v1.";
+                return null;
+            }
+            return new ImageGenerationClient(false, Environment.GetEnvironmentVariable("JARVIS_LOCAL_IMAGE_KEY")?.Trim() ?? string.Empty,
+                string.IsNullOrWhiteSpace(model) ? DefaultLocalModel : model.Trim(), localUrl.Trim(), local: true);
+        }
 
         var useGemini = choice switch
         {
@@ -49,8 +70,8 @@ public sealed class ImageGenerationClient
         var key = useGemini ? geminiKey : openAiKey;
         if (string.IsNullOrWhiteSpace(key))
         {
-            problem = "Image creation needs a Google Gemini or OpenAI API key. Set GEMINI_API_KEY (or OPENAI_API_KEY) " +
-                      "for your Windows user and restart JARVIS. Optional: JARVIS_IMAGE_PROVIDER=gemini|openai and JARVIS_IMAGE_MODEL.";
+            problem = "Image creation needs a Google Gemini or OpenAI API key, or a local image server. Set GEMINI_API_KEY (or OPENAI_API_KEY) " +
+                      "for your Windows user and restart JARVIS — or JARVIS_IMAGE_PROVIDER=local with JARVIS_LOCAL_IMAGE_URL. Optional: JARVIS_IMAGE_MODEL.";
             return null;
         }
         return new ImageGenerationClient(useGemini, key.Trim(),
@@ -136,7 +157,7 @@ public sealed class ImageGenerationClient
         if (inputs.Count == 0)
         {
             var body = new JsonObject { ["model"] = Model, ["prompt"] = prompt, ["n"] = 1, ["size"] = size };
-            request = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/images/generations")
+            request = new HttpRequestMessage(HttpMethod.Post, _openAiBase + "/images/generations")
             {
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
             };
@@ -156,9 +177,10 @@ public sealed class ImageGenerationClient
                 var extension = inputs[i].MimeType switch { "image/png" => "png", "image/webp" => "webp", _ => "jpg" };
                 form.Add(content, "image[]", $"image{i}.{extension}");
             }
-            request = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/images/edits") { Content = form };
+            request = new HttpRequestMessage(HttpMethod.Post, _openAiBase + "/images/edits") { Content = form };
         }
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        if (!string.IsNullOrEmpty(_apiKey))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         JsonNode json;
         using (request)
             json = await SendAsync(request, cancellationToken);

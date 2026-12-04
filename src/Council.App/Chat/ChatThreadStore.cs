@@ -26,7 +26,8 @@ public sealed class ChatThread
     {
         var text = message.Content;
         if (message.Attachments is { Count: > 0 })
-            text += "\n[Attached: " + string.Join(", ", message.Attachments.Select(Path.GetFileName)) + "]";
+            text += (message.Role == "user" ? "\n[Attached: " : "\n[Files created: ") +
+                    string.Join(", ", message.Attachments.Select(Path.GetFileName)) + "]";
         if (message.Images is { Count: > 0 })
             text += "\n[JARVIS created image(s): " + string.Join(", ", message.Images.Select(Path.GetFileName)) + "]";
         return text.Trim();

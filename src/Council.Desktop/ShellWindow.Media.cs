@@ -273,7 +273,8 @@ public partial class ShellWindow
             if (text.Length > budget)
                 text = text[..budget] + "\n…(truncated — attachment size limit reached)";
             budget -= text.Length;
-            builder.Append("=== ").Append(AttachmentReader.IsImage(path) ? "Image" : "File").Append(": ").Append(name).AppendLine(" ===");
+            builder.Append("=== ").Append(AttachmentReader.IsImage(path) ? "Image" : "File").Append(": ").Append(name)
+                .Append(" (path: ").Append(path).AppendLine(") ===");
             builder.AppendLine(text.Trim());
             builder.AppendLine();
         }
@@ -447,6 +448,25 @@ public partial class ShellWindow
         bitmap.EndInit();
         bitmap.Freeze();
         return bitmap;
+    }
+
+    /// <summary>Files mentioned in a reply that exist on disk (results of media_studio and other tools).</summary>
+    private static (List<string> Images, List<string> Files) FindCreatedFiles(string reply)
+    {
+        var images = new List<string>();
+        var files = new List<string>();
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(reply,
+                     @"[A-Za-z]:\\[^\r\n""<>|*?`]+?\.(png|jpe?g|webp|gif|bmp|tiff?|pdf|docx|xlsx|csv|pptx|txt|md|html|odt|rtf|mp4|webm|mov|mkv|mp3|m4a|wav|ogg)\b",
+                     System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            var path = match.Value;
+            if (!File.Exists(path) || images.Contains(path, StringComparer.OrdinalIgnoreCase) || files.Contains(path, StringComparer.OrdinalIgnoreCase))
+                continue;
+            if (File.GetLastWriteTime(path) < DateTime.Now.AddHours(-1))
+                continue; // only show freshly created results
+            (AttachmentReader.IsImage(path) ? images : files).Add(path);
+        }
+        return (images, files);
     }
 
     private void OpenWithShell(string path)

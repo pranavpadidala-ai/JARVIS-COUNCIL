@@ -440,7 +440,8 @@ public partial class ShellWindow : Window
             if (message.Role == "user")
                 AddUserMessage(message.Content, message.Attachments);
             else
-                AddAssistantMessage(message.Content, message.Model, null, isLast: i == thread.Messages.Count - 1, images: message.Images);
+                AddAssistantMessage(message.Content, message.Model, null, isLast: i == thread.Messages.Count - 1,
+                    images: message.Images, files: message.Attachments);
         }
         RenderThreadList();
         _stickToBottom = true;
@@ -561,12 +562,20 @@ public partial class ShellWindow : Window
             var model = string.Equals(response.Provider, response.Model, StringComparison.OrdinalIgnoreCase)
                 ? response.Model
                 : $"{response.Provider} · {response.Model}";
-            thread.Messages.Add(new ChatThreadMessage { Role = "assistant", Content = response.Content, Model = model });
+            var (createdImages, createdFiles) = FindCreatedFiles(response.Content);
+            thread.Messages.Add(new ChatThreadMessage
+            {
+                Role = "assistant",
+                Content = response.Content,
+                Model = model,
+                Images = createdImages.Count > 0 ? createdImages : null,
+                Attachments = createdFiles.Count > 0 ? createdFiles : null
+            });
             thread.UpdatedAt = DateTimeOffset.Now;
             await SaveThreadAsync(thread);
 
             if (ReferenceEquals(_current, thread))
-                AddAssistantMessage(response.Content, model, response.Duration, isLast: true, animate: true);
+                AddAssistantMessage(response.Content, model, response.Duration, isLast: true, animate: true, images: createdImages, files: createdFiles);
             SetStatus(_session.ProviderName, StatusKind.Ready);
 
             if (_speakReplies)
@@ -679,7 +688,7 @@ public partial class ShellWindow : Window
     }
 
     private void AddAssistantMessage(string content, string? model, TimeSpan? duration, bool isLast, bool animate = false,
-        IReadOnlyList<string>? images = null)
+        IReadOnlyList<string>? images = null, IReadOnlyList<string>? files = null)
     {
         var body = new RichTextBox
         {
@@ -727,6 +736,13 @@ public partial class ShellWindow : Window
             column.Children.Add(body);
         foreach (var image in images ?? [])
             column.Children.Add(CreateImageView(image));
+        if (files is { Count: > 0 })
+        {
+            var chips = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            foreach (var file in files)
+                chips.Children.Add(CreateAttachmentChip(file, onRemove: null));
+            column.Children.Add(chips);
+        }
         column.Children.Add(actions);
 
         var row = CreateAssistantRow(column, "assistant");
