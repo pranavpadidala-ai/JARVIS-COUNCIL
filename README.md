@@ -199,6 +199,8 @@ The phone companion sends text requests to the laptop over your private Tailscal
 3. Close and reopen JARVIS Command Center. The PHONE INBOX button in chat shows queued phone requests. The laptop user must review and explicitly approve each request before JARVIS runs it.
 4. Open `android/JarvisPhone` in Android Studio, build and install the app on your phone. Enter the laptop Tailscale IPv4 address, port `47821`, and the one-time displayed token. The app stores the token using Android Keystore encryption.
 
+The phone app looks and works like the ChatGPT/Claude mobile apps: a dark chat screen with a swipe-out drawer of saved chats (search, long-press to pin, rename or delete), Markdown replies with copy/read-aloud/share, suggestion cards, voice input and a pill-shaped message box. Each message you send appears as "Waiting for approval on your laptop" until you approve it in JARVIS on the laptop (sidebar → Phone inbox); the reply then appears in the chat automatically while the app is open. You can cancel a request that hasn't been approved yet. Chats are kept only on the phone, encrypted with an Android Keystore key. Each phone request is answered independently on the laptop, so include any needed context in the message. To get an APK without Android Studio, run the "Android companion build" workflow in GitHub Actions and download the `jarvis-phone-debug-apk` artifact.
+
 Do not expose the bridge through router port forwarding or a public reverse proxy. The bridge is disabled unless the laptop environment variables are configured. To disable it and remove the firewall/URL reservation, run this from an elevated PowerShell window:
 
 ```powershell
