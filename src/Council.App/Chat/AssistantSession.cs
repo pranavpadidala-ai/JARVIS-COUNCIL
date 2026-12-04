@@ -28,6 +28,9 @@ public sealed class AssistantSession : IAsyncDisposable
 
     public string PhoneBridgeStatus { get; }
 
+    /// <summary>The vision model used to read attached images (null when vision is off).</summary>
+    public IImageUnderstandingProvider? ImageReader { get; private init; }
+
     public string ProviderName => _provider.Name;
     public int MessageCount => _history.Count;
 
@@ -137,10 +140,17 @@ public sealed class AssistantSession : IAsyncDisposable
         }
 
         return new AssistantSession(
-            provider, memory, facts, assistant, phoneInbox, phoneBridge, phoneBridgeStatus, history);
+            provider, memory, facts, assistant, phoneInbox, phoneBridge, phoneBridgeStatus, history)
+        {
+            ImageReader = imageProvider
+        };
     }
 
-    public async Task<AIResponse> SendAsync(string text, CancellationToken cancellationToken = default)
+    public Task<AIResponse> SendAsync(string text, CancellationToken cancellationToken = default) =>
+        SendAsync(text, attachmentContext: null, cancellationToken);
+
+    /// <summary>Sends a message with the extracted contents of attached files.</summary>
+    public async Task<AIResponse> SendAsync(string text, string? attachmentContext, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(text))
             throw new ArgumentException("A message is required.", nameof(text));
@@ -151,7 +161,7 @@ public sealed class AssistantSession : IAsyncDisposable
             return memoryResponse;
 
         var started = System.Diagnostics.Stopwatch.StartNew();
-        var response = await _assistant.ProcessMessageAsync(prompt, cancellationToken);
+        var response = await _assistant.ProcessMessageAsync(prompt, attachmentContext, cancellationToken);
         started.Stop();
         _history = (await _memory.LoadRecentAsync(120, cancellationToken)).ToList();
         return new AIResponse(_provider.Name, response, _assistant.LastModel ?? _provider.Name, started.Elapsed);

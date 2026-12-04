@@ -57,6 +57,8 @@ ChatGPT/Claude-style extras on the desktop:
 - **Edit & resend**: hover a message you sent and choose Edit — the conversation is rewound to that point and the edited message is sent again.
 - **Temporary chat** (top-bar icon on an empty chat): not saved to history or disk; the ⋮ menu can still save it to history or export it.
 - **Export as Markdown** from the ⋮ chat menu or a chat's right-click menu in the sidebar.
+- **Attachments, no limit on count**: click **+**, drag & drop files or folders onto the window, or paste with **Ctrl+V** (screenshots too). JARVIS reads text and code, PDFs, Word, PowerPoint and Excel locally, and describes images with your vision model (`JARVIS_VISION_PROVIDER`). Files stay available for follow-up questions in the same chat; up to about 600,000 characters of file text go with each message (newest files first).
+- **Create image**: click **Create image** in the composer, type `/image <description>`, or just say "draw…" / "create an image of…". Say "make it…" to edit the last picture, or attach a photo to edit it. Uses `GEMINI_API_KEY` (default model `gemini-3.1-flash-image`) or `OPENAI_API_KEY` (`gpt-image-2`); override with `JARVIS_IMAGE_PROVIDER=gemini|openai` and `JARVIS_IMAGE_MODEL`. Images are saved to `Pictures\JARVIS` and can be opened, copied, shown in the folder or edited again.
 
 For development, launch from PowerShell:
 
@@ -197,7 +199,8 @@ The Android app in `android/JarvisPhone` is a standalone ChatGPT/Claude-style ch
 Features: dark chat UI, live streaming replies with Stop and Regenerate, Markdown with copyable code blocks, copy/read-aloud, a drawer of saved chats (search, long-press to pin, rename or delete), suggestion cards, and on-phone memory with `/remember`, `/memories` and `/forget <number>`. Plus:
 - **Model switcher** in the top bar (add extra models in Settings → "More models for the switcher").
 - **Edit & resend** (long-press your message → Edit message) and **AI-generated chat titles**.
-- **Attachments**: up to 4 photos (sent to vision-capable models) and text/code files.
+- **Attachments, no limit on count**: photos and files — PDFs, Word, PowerPoint, Excel, text and code, audio and video (audio/video need Gemini). Big Gemini requests are uploaded through the Gemini Files API automatically; PDFs are turned into page images for models that can't read PDFs.
+- **Create image** (+ → Create image, `/image`, or just "draw…"): made with Gemini or OpenAI image models, edit by replying "make it…" or with Edit in the full-screen viewer, Save to gallery and Share. Set it up in Settings → Image creation; it also works when chat runs on your Ollama server.
 - **Web search with sources** (the Search chip, Gemini only).
 - **Hands-free voice mode** (the waveform button): talk, JARVIS answers aloud, then listens again; tap to interrupt.
 - **Personalization**: custom instructions in Settings, applied to every chat.

@@ -147,6 +147,7 @@ public partial class ShellWindow : Window
         _personalization = await _personalizationStore.LoadAsync();
         ApplyPersonalizationToUi();
         UpdateTemporaryUi();
+        InitializeImageCreation();
         await ReloadThreadsAsync();
 
         try
@@ -437,9 +438,9 @@ public partial class ShellWindow : Window
         {
             var message = thread.Messages[i];
             if (message.Role == "user")
-                AddUserMessage(message.Content);
+                AddUserMessage(message.Content, message.Attachments);
             else
-                AddAssistantMessage(message.Content, message.Model, null, isLast: i == thread.Messages.Count - 1);
+                AddAssistantMessage(message.Content, message.Model, null, isLast: i == thread.Messages.Count - 1, images: message.Images);
         }
         RenderThreadList();
         _stickToBottom = true;
@@ -466,11 +467,30 @@ public partial class ShellWindow : Window
     // Sending
     // ------------------------------------------------------------------
 
-    private async Task SendMessageAsync(string? overridePrompt = null, bool isRegeneration = false)
+    private async Task SendMessageAsync(
+        string? overridePrompt = null,
+        bool isRegeneration = false,
+        IReadOnlyList<string>? attachmentsOverride = null,
+        bool forceImage = false)
     {
         var prompt = (overridePrompt ?? MessageInput.Text).Trim();
-        if (_sending || string.IsNullOrWhiteSpace(prompt))
+        // Composer attachments go with a typed message; edits keep the edited message's files.
+        var attachments = attachmentsOverride?.ToList()
+            ?? (overridePrompt is null && !isRegeneration ? _draftAttachments.ToList() : []);
+        if (_sending || (string.IsNullOrWhiteSpace(prompt) && attachments.Count == 0))
             return;
+
+        if (prompt.Equals("/image", StringComparison.OrdinalIgnoreCase))
+        {
+            MessageInput.Clear();
+            SetImageMode(!_imageMode);
+            return;
+        }
+        var explicitImage = forceImage || (!isRegeneration && (_imageMode || prompt.StartsWith("/image ", StringComparison.OrdinalIgnoreCase)));
+        if (prompt.StartsWith("/image ", StringComparison.OrdinalIgnoreCase))
+            prompt = prompt[7..].Trim();
+        var wantsImage = prompt.Length > 0 &&
+            (explicitImage || (!isRegeneration && _imageClient is not null && ImageRequestDetector.LooksLikeImageRequest(prompt)));
 
         if (_session is null)
         {
@@ -484,20 +504,31 @@ public partial class ShellWindow : Window
         }
 
         if (overridePrompt is null)
+        {
             MessageInput.Clear();
+            _draftAttachments.Clear();
+            RenderAttachmentChips();
+        }
 
         var thread = _current;
         if (thread is null)
         {
-            thread = new ChatThread { Title = ChatThreadStore.SuggestTitle(prompt), Temporary = _temporaryMode };
+            var titleSource = prompt.Length > 0 ? prompt : Path.GetFileName(attachments[0]);
+            thread = new ChatThread { Title = ChatThreadStore.SuggestTitle(titleSource), Temporary = _temporaryMode };
             _current = thread;
         }
 
         ShowWelcome(false);
         if (!isRegeneration)
         {
-            AddUserMessage(prompt);
-            thread.Messages.Add(new ChatThreadMessage { Role = "user", Content = prompt });
+            AddUserMessage(prompt, attachments);
+            thread.Messages.Add(new ChatThreadMessage
+            {
+                Role = "user",
+                Content = prompt,
+                Attachments = attachments.Count > 0 ? attachments : null,
+                ImageRequest = wantsImage
+            });
         }
         thread.UpdatedAt = DateTimeOffset.Now;
         await SaveThreadAsync(thread);
@@ -505,16 +536,25 @@ public partial class ShellWindow : Window
         _sending = true;
         UpdateSendButton();
         RemoveRegenerateButtons();
-        ShowThinking();
+        ShowThinking(wantsImage ? "Creating image" : "Thinking");
         _stickToBottom = true;
         ScrollToEnd();
 
         using var turnCancellation = new CancellationTokenSource();
         _turnCancellation = turnCancellation;
-        SetStatus("Thinking…", StatusKind.Busy);
+        SetStatus(wantsImage ? "Creating image…" : "Thinking…", StatusKind.Busy);
         try
         {
-            var response = await _session.SendAsync(prompt, turnCancellation.Token);
+            if (wantsImage)
+            {
+                await CreateImageReplyAsync(thread, prompt, attachments, turnCancellation.Token);
+                return;
+            }
+            var attachmentContext = await BuildAttachmentContextAsync(thread, prompt, turnCancellation.Token);
+            var question = prompt.Length > 0
+                ? prompt
+                : "Please look at the attached file(s) and tell me what they contain.";
+            var response = await _session.SendAsync(question, attachmentContext, turnCancellation.Token);
             HideThinking();
 
             // The user may have switched chats while waiting; keep the reply with its thread.
@@ -564,6 +604,7 @@ public partial class ShellWindow : Window
         if (lastUser < 0)
             return;
         var prompt = thread.Messages[lastUser].Content;
+        var wasImage = thread.Messages[lastUser].ImageRequest;
 
         // Drop the previous answer(s) to the last prompt and rebuild the context without that turn.
         thread.Messages.RemoveRange(lastUser + 1, thread.Messages.Count - lastUser - 1);
@@ -575,7 +616,8 @@ public partial class ShellWindow : Window
                Transcript.Children[^1] is FrameworkElement { Tag: "assistant" or "error" })
             Transcript.Children.RemoveAt(Transcript.Children.Count - 1);
 
-        await SendMessageAsync(prompt, isRegeneration: true);
+        await SendMessageAsync(prompt, isRegeneration: true,
+            attachmentsOverride: wasImage ? thread.Messages[lastUser].Attachments : null, forceImage: wasImage);
     }
 
     private void Stop()
@@ -589,7 +631,7 @@ public partial class ShellWindow : Window
     // Transcript rendering
     // ------------------------------------------------------------------
 
-    private void AddUserMessage(string content)
+    private void AddUserMessage(string content, IReadOnlyList<string>? attachments = null)
     {
         var text = new TextBox
         {
@@ -620,7 +662,15 @@ public partial class ShellWindow : Window
         actions.Children.Add(ActionButton("", "Copy", button => CopyToClipboard(content, button)));
         var row = new StackPanel { Margin = new Thickness(0, 8, 0, 14), Tag = "user", Background = System.Windows.Media.Brushes.Transparent };
         actions.Children.Add(ActionButton("", "Edit message", _ => BeginEditMessage(row, bubble, actions, content)));
-        row.Children.Add(bubble);
+        if (attachments is { Count: > 0 })
+        {
+            var files = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 4), MaxWidth = 620 };
+            foreach (var path in attachments)
+                files.Children.Add(CreateAttachmentChip(path, onRemove: null));
+            row.Children.Add(files);
+        }
+        if (!string.IsNullOrWhiteSpace(content))
+            row.Children.Add(bubble);
         row.Children.Add(actions);
         row.MouseEnter += (_, _) => actions.Opacity = 1;
         row.MouseLeave += (_, _) => actions.Opacity = 0;
@@ -628,7 +678,8 @@ public partial class ShellWindow : Window
         ScrollToEnd();
     }
 
-    private void AddAssistantMessage(string content, string? model, TimeSpan? duration, bool isLast, bool animate = false)
+    private void AddAssistantMessage(string content, string? model, TimeSpan? duration, bool isLast, bool animate = false,
+        IReadOnlyList<string>? images = null)
     {
         var body = new RichTextBox
         {
@@ -672,7 +723,10 @@ public partial class ShellWindow : Window
         }
 
         var column = new StackPanel();
-        column.Children.Add(body);
+        if (!string.IsNullOrWhiteSpace(content))
+            column.Children.Add(body);
+        foreach (var image in images ?? [])
+            column.Children.Add(CreateImageView(image));
         column.Children.Add(actions);
 
         var row = CreateAssistantRow(column, "assistant");
@@ -763,11 +817,11 @@ public partial class ShellWindow : Window
         }
     }
 
-    private void ShowThinking()
+    private void ShowThinking(string label = "Thinking")
     {
         HideThinking();
         var started = DateTime.Now;
-        var dots = new TextBlock { FontSize = 14.5, Foreground = Res("TextSecondaryBrush"), Text = "Thinking" };
+        var dots = new TextBlock { FontSize = 14.5, Foreground = Res("TextSecondaryBrush"), Text = label };
         var pulse = new DoubleAnimation(0.45, 1, TimeSpan.FromMilliseconds(700))
         {
             AutoReverse = true,
@@ -784,7 +838,7 @@ public partial class ShellWindow : Window
         {
             tick = (tick + 1) % 4;
             var seconds = (int)(DateTime.Now - started).TotalSeconds;
-            dots.Text = "Thinking" + new string('.', tick) + (seconds >= 3 ? $"   {seconds}s" : string.Empty);
+            dots.Text = label + new string('.', tick) + (seconds >= 3 ? $"   {seconds}s" : string.Empty);
         };
         _thinkingTimer.Start();
         ScrollToEnd();
@@ -845,6 +899,12 @@ public partial class ShellWindow : Window
 
     private async void MessageInput_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control &&
+            !Clipboard.ContainsText() && TryPasteAttachments())
+        {
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
         {
             e.Handled = true;
@@ -886,7 +946,7 @@ public partial class ShellWindow : Window
         {
             SendButton.Content = ""; // Up arrow
             SendButton.ToolTip = "Send (Enter)";
-            SendButton.IsEnabled = !string.IsNullOrWhiteSpace(MessageInput.Text) && _session is not null;
+            SendButton.IsEnabled = (!string.IsNullOrWhiteSpace(MessageInput.Text) || _draftAttachments.Count > 0) && _session is not null;
         }
     }
 
@@ -904,15 +964,12 @@ public partial class ShellWindow : Window
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "Choose a file for JARVIS to read",
-            Filter = "Documents and data|*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.csv;*.json;*.cs;*.py;*.png;*.jpg;*.jpeg|All files|*.*"
+            Title = "Add files and images",
+            Multiselect = true,
+            Filter = "All supported|*.pdf;*.docx;*.xlsx;*.xlsm;*.pptx;*.txt;*.md;*.csv;*.json;*.xml;*.html;*.cs;*.py;*.js;*.ts;*.java;*.cpp;*.c;*.h;*.sql;*.log;*.yaml;*.yml;*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp|Images|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp|All files|*.*"
         };
-        if (dialog.ShowDialog(this) != true)
-            return;
-        var prefix = string.IsNullOrWhiteSpace(MessageInput.Text) ? "Read and summarise this file: " : MessageInput.Text.TrimEnd() + "\n";
-        MessageInput.Text = prefix + "\"" + dialog.FileName + "\"";
-        MessageInput.CaretIndex = MessageInput.Text.Length;
-        MessageInput.Focus();
+        if (dialog.ShowDialog(this) == true)
+            AddDraftAttachments(dialog.FileNames);
     }
 
     private void Commands_Click(object sender, RoutedEventArgs e) => ShowCommandMenu((FrameworkElement)sender);
@@ -934,6 +991,9 @@ public partial class ShellWindow : Window
         var customize = new MenuItem { Header = "Customize JARVIS…" };
         customize.Click += async (_, _) => await EditPersonalizationAsync();
         var menu = new ContextMenu { PlacementTarget = target, Placement = PlacementMode.Top };
+        var createImage = new MenuItem { Header = _imageMode ? "Stop creating images" : "Create image…   /image" };
+        createImage.Click += (_, _) => SetImageMode(!_imageMode);
+        menu.Items.Add(createImage);
         menu.Items.Add(customize);
         menu.Items.Add(new Separator());
         foreach (var (header, text, sendNow) in commands)
@@ -1420,11 +1480,13 @@ public partial class ShellWindow : Window
         if (messageIndex < 0)
             return;
 
+        var keptAttachments = thread.Messages[messageIndex].Attachments ?? [];
+        var wasImage = thread.Messages[messageIndex].ImageRequest;
         thread.Messages.RemoveRange(messageIndex, thread.Messages.Count - messageIndex);
         while (Transcript.Children.Count > rowIndex)
             Transcript.Children.RemoveAt(Transcript.Children.Count - 1);
         _session.ResumeConversation(thread.ToAIMessages());
-        await SendMessageAsync(newText);
+        await SendMessageAsync(newText, attachmentsOverride: keptAttachments, forceImage: wasImage);
     }
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

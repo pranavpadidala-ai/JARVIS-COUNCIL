@@ -20,7 +20,17 @@ public sealed class ChatThread
     public List<ChatThreadMessage> Messages { get; set; } = [];
 
     public IEnumerable<AIMessage> ToAIMessages() =>
-        Messages.Select(message => new AIMessage(message.Role, message.Content));
+        Messages.Select(message => new AIMessage(message.Role, Describe(message)));
+
+    private static string Describe(ChatThreadMessage message)
+    {
+        var text = message.Content;
+        if (message.Attachments is { Count: > 0 })
+            text += "\n[Attached: " + string.Join(", ", message.Attachments.Select(Path.GetFileName)) + "]";
+        if (message.Images is { Count: > 0 })
+            text += "\n[JARVIS created image(s): " + string.Join(", ", message.Images.Select(Path.GetFileName)) + "]";
+        return text.Trim();
+    }
 }
 
 public sealed class ChatThreadMessage
@@ -29,6 +39,15 @@ public sealed class ChatThreadMessage
     public string Content { get; set; } = string.Empty;
     public DateTimeOffset At { get; set; } = DateTimeOffset.Now;
     public string? Model { get; set; }
+
+    /// <summary>Full paths of files the user attached to this message.</summary>
+    public List<string>? Attachments { get; set; }
+
+    /// <summary>Full paths of images JARVIS created for this reply.</summary>
+    public List<string>? Images { get; set; }
+
+    /// <summary>The user asked for a picture; regenerating makes a new one.</summary>
+    public bool ImageRequest { get; set; }
 }
 
 /// <summary>
@@ -132,6 +151,10 @@ public sealed class ChatThreadStore
             builder.AppendLine();
             builder.AppendLine();
             builder.AppendLine(message.Content.Trim());
+            foreach (var path in message.Attachments ?? [])
+                builder.Append("- Attached: ").AppendLine(Path.GetFileName(path));
+            foreach (var path in message.Images ?? [])
+                builder.Append("![Created image](").Append(new Uri(path).AbsoluteUri).AppendLine(")");
         }
         return builder.ToString();
     }
