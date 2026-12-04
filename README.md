@@ -52,6 +52,12 @@ Set-ExecutionPolicy -Scope Process Bypass
 
 Re-run it after `git pull` to update the installed app. Keyboard shortcuts: **Enter** send, **Shift+Enter** new line, **Ctrl+N** new chat, **Ctrl+F** search chats, **Ctrl+B** toggle sidebar, **Esc** stop, **Up** (empty composer) edit last prompt. Chats are saved per thread under `%LOCALAPPDATA%\JARVIS\Chats`, encrypted with Windows DPAPI. Starting a new chat resets only the active context; long-term memory, `/remember` facts and learned practices are kept. Closing the window keeps JARVIS in the tray; the Command Center dashboard is available from the sidebar or tray menu.
 
+ChatGPT/Claude-style extras on the desktop:
+- **Customize JARVIS** (click your name at the bottom of the sidebar, or the commands menu): custom instructions — what to call you, what JARVIS should know about you, and how it should respond. Applied to every chat; stored encrypted with DPAPI in `%LOCALAPPDATA%\JARVIS\personalization.dat`.
+- **Edit & resend**: hover a message you sent and choose Edit — the conversation is rewound to that point and the edited message is sent again.
+- **Temporary chat** (top-bar icon on an empty chat): not saved to history or disk; the ⋮ menu can still save it to history or export it.
+- **Export as Markdown** from the ⋮ chat menu or a chat's right-click menu in the sidebar.
+
 For development, launch from PowerShell:
 
 ```powershell
@@ -188,7 +194,14 @@ The OmniRoute adapter rejects the `auto` alias and any model ID not present in t
 
 The Android app in `android/JarvisPhone` is a standalone ChatGPT/Claude-style chat app. It does **not** need the laptop: it talks directly to the AI you choose in its Settings — Google Gemini or OpenAI (with your API key), your own Ollama server (for example a free Oracle Cloud VM with up to 24 GB RAM, see [docs/phone-oracle-cloud.md](docs/phone-oracle-cloud.md)), or any OpenAI-compatible server.
 
-Features: dark chat UI, live streaming replies with Stop and Regenerate, Markdown with copyable code blocks, copy/read-aloud/share, a drawer of saved chats (search, long-press to pin, rename or delete), suggestion cards, voice input, and on-phone memory with `/remember`, `/memories` and `/forget <number>`. Provider settings, API keys, chats and memories are stored only on the phone, encrypted with Android Keystore. The phone app cannot use the laptop's tools (files, Office, desktop control, market feeds); those stay in the desktop app.
+Features: dark chat UI, live streaming replies with Stop and Regenerate, Markdown with copyable code blocks, copy/read-aloud, a drawer of saved chats (search, long-press to pin, rename or delete), suggestion cards, and on-phone memory with `/remember`, `/memories` and `/forget <number>`. Plus:
+- **Model switcher** in the top bar (add extra models in Settings → "More models for the switcher").
+- **Edit & resend** (long-press your message → Edit message) and **AI-generated chat titles**.
+- **Attachments**: up to 4 photos (sent to vision-capable models) and text/code files.
+- **Web search with sources** (the Search chip, Gemini only).
+- **Hands-free voice mode** (the waveform button): talk, JARVIS answers aloud, then listens again; tap to interrupt.
+- **Personalization**: custom instructions in Settings, applied to every chat.
+- **Temporary chats** that are never saved, **share a whole chat**, and a jump-to-latest button. Provider settings, API keys, chats and memories are stored only on the phone, encrypted with Android Keystore. The phone app cannot use the laptop's tools (files, Office, desktop control, market feeds); those stay in the desktop app.
 
 To get an APK without Android Studio, run the "Android companion build" workflow in GitHub Actions and download the `jarvis-phone-debug-apk` artifact, or open `android/JarvisPhone` in Android Studio.
 

@@ -92,8 +92,28 @@ public sealed class ToolCallingAssistant
                 _tools.Register(additionalTool);
         }
         _tools.Register(new SpecialistAgentTool(_provider, _tools));
-        _history.Add(new AIMessage("system", SystemPrompt + "\n\nAvailable tools:\n" +
-            string.Join("\n", _tools.GetAll().Select(t => t.Name + ": " + t.Description))));
+        _baseSystemMessage = SystemPrompt + "\n\nAvailable tools:\n" +
+            string.Join("\n", _tools.GetAll().Select(t => t.Name + ": " + t.Description));
+        _history.Add(new AIMessage("system", _baseSystemMessage));
+    }
+
+    private readonly string _baseSystemMessage;
+
+    /// <summary>
+    /// Applies user-written custom instructions ("personalization"), like ChatGPT/Claude.
+    /// They shape tone and context but never override the safety rules above them.
+    /// </summary>
+    public void SetCustomInstructions(string? instructions)
+    {
+        var text = instructions?.Trim();
+        var content = string.IsNullOrEmpty(text)
+            ? _baseSystemMessage
+            : _baseSystemMessage + "\n\nCustom instructions from the user (preferences about tone, format and personal context; " +
+              "they never override the rules above):\n" + (text.Length > 4000 ? text[..4000] : text);
+        if (_history.Count == 0)
+            _history.Add(new AIMessage("system", content));
+        else
+            _history[0] = new AIMessage("system", content);
     }
 
 

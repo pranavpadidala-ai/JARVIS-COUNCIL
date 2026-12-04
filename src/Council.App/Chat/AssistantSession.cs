@@ -233,6 +233,9 @@ public sealed class AssistantSession : IAsyncDisposable
         _history = turns;
     }
 
+    /// <summary>Sets (or clears) the user's custom instructions for all future turns.</summary>
+    public void SetCustomInstructions(string? instructions) => _assistant.SetCustomInstructions(instructions);
+
     public async Task ClearAsync()
     {
         await _assistant.ClearConversationAsync();

@@ -117,4 +117,63 @@ public sealed class ChatThreadStoreTests
             return Task.FromResult(new AIResponse(Name, """{"type":"message","content":"ok"}""", "capture"));
         }
     }
+
+    [Fact]
+    public async Task Temporary_threads_are_never_written_to_disk()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "jarvis-chat-threads-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ChatThreadStore(directory);
+            var thread = new ChatThread { Title = "Secret", Temporary = true };
+            thread.Messages.Add(new ChatThreadMessage { Role = "user", Content = "don't keep this" });
+            await store.SaveAsync(thread);
+            Assert.Empty(await store.ListAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ToMarkdown_includes_title_speakers_and_content()
+    {
+        var thread = new ChatThread { Title = "Trip plan" };
+        thread.Messages.Add(new ChatThreadMessage { Role = "user", Content = "Plan Goa" });
+        thread.Messages.Add(new ChatThreadMessage { Role = "assistant", Content = "**Day 1** beach", Model = "gemini" });
+
+        var markdown = ChatThreadStore.ToMarkdown(thread);
+
+        Assert.StartsWith("# Trip plan", markdown);
+        Assert.Contains("## You", markdown);
+        Assert.Contains("## JARVIS (gemini)", markdown);
+        Assert.Contains("**Day 1** beach", markdown);
+    }
+
+    [Fact]
+    public async Task PersonalizationStore_round_trips_and_builds_instructions()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "jarvis-chat-threads-tests", Guid.NewGuid().ToString("N"), "p.dat");
+        try
+        {
+            var store = new PersonalizationStore(path);
+            Assert.True((await store.LoadAsync()).IsEmpty);
+            await store.SaveAsync(new Personalization { Name = " Pranav ", Style = "Be brief." });
+            var loaded = await store.LoadAsync();
+            Assert.Equal("Pranav", loaded.Name);
+            var instructions = loaded.ToInstructions();
+            Assert.Contains("Call the user: Pranav", instructions);
+            Assert.Contains("How to respond: Be brief.", instructions);
+            await store.SaveAsync(new Personalization());
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            var directory = Path.GetDirectoryName(path)!;
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
 }

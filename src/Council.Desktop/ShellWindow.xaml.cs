@@ -35,6 +35,9 @@ public partial class ShellWindow : Window
     private const double CompactWidth = 940;
 
     private readonly ChatThreadStore _store = new();
+    private readonly PersonalizationStore _personalizationStore = new();
+    private Personalization _personalization = new();
+    private bool _temporaryMode;
     private readonly TaskCompletionSource _sessionReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private List<ChatThread> _threads = [];
     private ChatThread? _current;
@@ -134,31 +137,22 @@ public partial class ShellWindow : Window
 
     private async void ShellWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        GreetingText.Text = DateTime.Now.Hour switch
-        {
-            < 5 => "Working late?",
-            < 12 => "Good morning",
-            < 17 => "Good afternoon",
-            _ => "Good evening"
-        };
-        var userName = Environment.UserName;
-        if (!string.IsNullOrWhiteSpace(userName))
-        {
-            UserNameText.Text = userName;
-            UserInitial.Text = userName[..1].ToUpperInvariant();
-            GreetingText.Text += ", " + char.ToUpperInvariant(userName[0]) + userName[1..];
-        }
+        ApplyPersonalizationToUi();
 
         BuildSuggestions();
         ApplyResponsiveLayout();
         ShowWelcome(true);
         MessageInput.Focus();
 
+        _personalization = await _personalizationStore.LoadAsync();
+        ApplyPersonalizationToUi();
+        UpdateTemporaryUi();
         await ReloadThreadsAsync();
 
         try
         {
             _session = await AssistantSession.CreateAsync(additionalTools: [new WindowsAccessibilityTool()]);
+            _session.SetCustomInstructions(_personalization.ToInstructions());
             _session.StartNewConversation();
             SetStatus(_session.ProviderName, StatusKind.Ready);
             ModelPillText.Text = _session.ProviderName;
@@ -372,6 +366,11 @@ public partial class ShellWindow : Window
             thread.Title = name.Trim().Length > 80 ? name.Trim()[..80] : name.Trim();
             await SaveThreadAsync(thread);
         }));
+        menu.Items.Add(MenuItemFor("Export as Markdown…", () =>
+        {
+            ExportThread(thread);
+            return Task.CompletedTask;
+        }));
         var delete = MenuItemFor("Delete", async () => await DeleteThreadAsync(thread));
         delete.Foreground = Res("DangerBrush");
         menu.Items.Add(delete);
@@ -401,6 +400,8 @@ public partial class ShellWindow : Window
 
     private async Task SaveThreadAsync(ChatThread thread)
     {
+        if (thread.Temporary)
+            return; // Temporary chats live only in this window.
         try
         {
             await _store.SaveAsync(thread);
@@ -427,9 +428,11 @@ public partial class ShellWindow : Window
             return;
         }
         _current = thread;
+        _temporaryMode = false;
         _session?.ResumeConversation(thread.ToAIMessages());
         Transcript.Children.Clear();
         ShowWelcome(thread.Messages.Count == 0);
+        UpdateTemporaryUi();
         for (var i = 0; i < thread.Messages.Count; i++)
         {
             var message = thread.Messages[i];
@@ -454,6 +457,7 @@ public partial class ShellWindow : Window
         _session?.StartNewConversation();
         Transcript.Children.Clear();
         ShowWelcome(true);
+        UpdateTemporaryUi();
         RenderThreadList();
         MessageInput.Focus();
     }
@@ -485,7 +489,7 @@ public partial class ShellWindow : Window
         var thread = _current;
         if (thread is null)
         {
-            thread = new ChatThread { Title = ChatThreadStore.SuggestTitle(prompt) };
+            thread = new ChatThread { Title = ChatThreadStore.SuggestTitle(prompt), Temporary = _temporaryMode };
             _current = thread;
         }
 
@@ -614,14 +618,8 @@ public partial class ShellWindow : Window
             Opacity = 0
         };
         actions.Children.Add(ActionButton("", "Copy", button => CopyToClipboard(content, button)));
-        actions.Children.Add(ActionButton("", "Edit in composer", _ =>
-        {
-            MessageInput.Text = content;
-            MessageInput.CaretIndex = content.Length;
-            MessageInput.Focus();
-        }));
-
         var row = new StackPanel { Margin = new Thickness(0, 8, 0, 14), Tag = "user", Background = System.Windows.Media.Brushes.Transparent };
+        actions.Children.Add(ActionButton("", "Edit message", _ => BeginEditMessage(row, bubble, actions, content)));
         row.Children.Add(bubble);
         row.Children.Add(actions);
         row.MouseEnter += (_, _) => actions.Opacity = 1;
@@ -803,6 +801,8 @@ public partial class ShellWindow : Window
 
     private void ShowWelcome(bool show)
     {
+        TemporaryChatButton.Visibility = show || _current?.Temporary == true ? Visibility.Visible : Visibility.Collapsed;
+        TemporaryChatButton.IsEnabled = show;
         WelcomePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         TranscriptScroll.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
         if (show)
@@ -931,7 +931,11 @@ public partial class ShellWindow : Window
             ("List agents   /agents", "/agents", true),
             ("Help   /help", "/help", true)
         ];
+        var customize = new MenuItem { Header = "Customize JARVIS…" };
+        customize.Click += async (_, _) => await EditPersonalizationAsync();
         var menu = new ContextMenu { PlacementTarget = target, Placement = PlacementMode.Top };
+        menu.Items.Add(customize);
+        menu.Items.Add(new Separator());
         foreach (var (header, text, sendNow) in commands)
         {
             menu.Items.Add(MenuItemFor(header, async () =>
@@ -1138,14 +1142,14 @@ public partial class ShellWindow : Window
 
     private void ThreadMenu_Click(object sender, RoutedEventArgs e)
     {
-        if (_current is null || !_threads.Contains(_current))
+        if (_current is null || (!_threads.Contains(_current) && !_current.Temporary))
         {
             var menu = new ContextMenu { PlacementTarget = ThreadMenuButton, Placement = PlacementMode.Bottom };
             menu.Items.Add(new MenuItem { Header = "Start chatting to see options", IsEnabled = false });
             menu.IsOpen = true;
             return;
         }
-        var threadMenu = CreateThreadMenu(_current);
+        var threadMenu = _current.Temporary ? CreateTemporaryThreadMenu(_current) : CreateThreadMenu(_current);
         threadMenu.PlacementTarget = ThreadMenuButton;
         threadMenu.Placement = PlacementMode.Bottom;
         threadMenu.IsOpen = true;
@@ -1190,6 +1194,237 @@ public partial class ShellWindow : Window
         {
             PhoneInboxButton.ToolTip = "Phone inbox unavailable: " + ex.Message;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Personalization, temporary chats, export, edit & resend
+    // ------------------------------------------------------------------
+
+    private void ApplyPersonalizationToUi()
+    {
+        var name = !string.IsNullOrWhiteSpace(_personalization.Name)
+            ? _personalization.Name.Trim()
+            : Environment.UserName;
+        var greeting = DateTime.Now.Hour switch
+        {
+            < 5 => "Working late?",
+            < 12 => "Good morning",
+            < 17 => "Good afternoon",
+            _ => "Good evening"
+        };
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            UserNameText.Text = name;
+            UserInitial.Text = name[..1].ToUpperInvariant();
+            greeting += ", " + char.ToUpperInvariant(name[0]) + name[1..];
+        }
+        GreetingText.Text = greeting;
+    }
+
+    private void ProfileCard_Click(object sender, MouseButtonEventArgs e) => _ = EditPersonalizationAsync();
+
+    private async Task EditPersonalizationAsync()
+    {
+        var updated = PersonalizationDialog.Edit(this, _personalization);
+        if (updated is null)
+            return;
+        try
+        {
+            await _personalizationStore.SaveAsync(updated);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                                   System.Security.Cryptography.CryptographicException)
+        {
+            SetStatus("Couldn't save personalization: " + ex.Message, StatusKind.Warning);
+        }
+        _personalization = updated;
+        _session?.SetCustomInstructions(_personalization.ToInstructions());
+        ApplyPersonalizationToUi();
+        SetStatus(_personalization.IsEmpty ? "Custom instructions cleared" : "Custom instructions saved", StatusKind.Ready);
+    }
+
+    private void TemporaryChat_Click(object sender, RoutedEventArgs e)
+    {
+        if (_sending || (_current is not null && _current.Messages.Count > 0))
+            return;
+        _temporaryMode = !_temporaryMode;
+        UpdateTemporaryUi();
+    }
+
+    private void UpdateTemporaryUi()
+    {
+        var temporary = _current?.Temporary ?? _temporaryMode;
+        TemporaryChatButton.ToolTip = temporary
+            ? "Temporary chat: on — this chat won't be saved to history"
+            : "Temporary chat: off";
+        TemporaryChatButton.Foreground = temporary ? Res("AccentBrush") : Res("TextSecondaryBrush");
+        WelcomeSubtitle.Text = temporary
+            ? "Temporary chat — it won't appear in your history and is forgotten when you leave it."
+            : "How can I help you today?";
+        InputPlaceholder.Text = temporary ? "Message JARVIS (temporary)" : "Message JARVIS";
+    }
+
+    private ContextMenu CreateTemporaryThreadMenu(ChatThread thread)
+    {
+        var menu = new ContextMenu();
+        menu.Items.Add(MenuItemFor("Save to history", async () =>
+        {
+            thread.Temporary = false;
+            _temporaryMode = false;
+            await SaveThreadAsync(thread);
+            UpdateTemporaryUi();
+            SetStatus("Chat saved to history", StatusKind.Ready);
+        }));
+        menu.Items.Add(MenuItemFor("Export as Markdown…", () =>
+        {
+            ExportThread(thread);
+            return Task.CompletedTask;
+        }));
+        return menu;
+    }
+
+    private void ExportThread(ChatThread thread)
+    {
+        if (thread.Messages.Count == 0)
+            return;
+        var safeName = new string(thread.Title.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray()).Trim();
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Export chat",
+            FileName = (string.IsNullOrWhiteSpace(safeName) ? "JARVIS chat" : safeName) + ".md",
+            DefaultExt = ".md",
+            Filter = "Markdown (*.md)|*.md|Text (*.txt)|*.txt",
+            OverwritePrompt = true
+        };
+        if (dialog.ShowDialog(this) != true)
+            return;
+        try
+        {
+            File.WriteAllText(dialog.FileName, ChatThreadStore.ToMarkdown(thread));
+            SetStatus("Exported to " + Path.GetFileName(dialog.FileName), StatusKind.Ready);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetStatus("Couldn't export: " + ex.Message, StatusKind.Warning);
+        }
+    }
+
+    /// <summary>Turns a sent message into an inline editor, like ChatGPT/Claude "Edit".</summary>
+    private void BeginEditMessage(StackPanel row, Border bubble, StackPanel actions, string content)
+    {
+        if (_sending)
+        {
+            SetStatus("Wait for the current reply, or press Stop", StatusKind.Warning);
+            return;
+        }
+        var editor = new TextBox
+        {
+            Style = (Style)FindResource("BareTextBox"),
+            Text = content,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 15,
+            MinHeight = 48,
+            MaxHeight = 260,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        var cancel = new Button { Content = "Cancel", Style = (Style)FindResource("GhostButton"), Padding = new Thickness(14, 6, 14, 6) };
+        var send = new Button { Content = "Send", Style = (Style)FindResource("GhostButton"), Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(send);
+        var panel = new StackPanel();
+        panel.Children.Add(editor);
+        panel.Children.Add(buttons);
+        var editBox = new Border
+        {
+            Background = Res("SurfaceBrush"),
+            BorderBrush = Res("BorderStrongBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(16, 12, 12, 10),
+            Child = panel
+        };
+
+        var bubbleIndex = row.Children.IndexOf(bubble);
+        row.Children.Remove(bubble);
+        row.Children.Insert(bubbleIndex, editBox);
+        actions.Visibility = Visibility.Collapsed;
+
+        void Restore()
+        {
+            row.Children.Remove(editBox);
+            row.Children.Insert(bubbleIndex, bubble);
+            actions.Visibility = Visibility.Visible;
+        }
+
+        cancel.Click += (_, _) => Restore();
+        send.Click += async (_, _) =>
+        {
+            var text = editor.Text.Trim();
+            if (string.IsNullOrEmpty(text) || text == content.Trim())
+            {
+                Restore();
+                return;
+            }
+            await ResendEditedAsync(row, text);
+        };
+        editor.PreviewKeyDown += async (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                Restore();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                e.Handled = true;
+                var text = editor.Text.Trim();
+                if (string.IsNullOrEmpty(text) || text == content.Trim())
+                    Restore();
+                else
+                    await ResendEditedAsync(row, text);
+            }
+        };
+        editor.Loaded += (_, _) =>
+        {
+            editor.Focus();
+            editor.CaretIndex = editor.Text.Length;
+        };
+    }
+
+    /// <summary>Drops the edited message and everything after it, then sends the new text.</summary>
+    private async Task ResendEditedAsync(StackPanel row, string newText)
+    {
+        var thread = _current;
+        if (_sending || thread is null || _session is null)
+            return;
+        var rowIndex = Transcript.Children.IndexOf(row);
+        if (rowIndex < 0)
+            return;
+
+        var userOrdinal = Transcript.Children.Cast<UIElement>()
+            .Take(rowIndex)
+            .Count(child => child is FrameworkElement { Tag: "user" });
+        var messageIndex = -1;
+        for (int i = 0, seen = 0; i < thread.Messages.Count; i++)
+        {
+            if (thread.Messages[i].Role != "user")
+                continue;
+            if (seen++ == userOrdinal)
+            {
+                messageIndex = i;
+                break;
+            }
+        }
+        if (messageIndex < 0)
+            return;
+
+        thread.Messages.RemoveRange(messageIndex, thread.Messages.Count - messageIndex);
+        while (Transcript.Children.Count > rowIndex)
+            Transcript.Children.RemoveAt(Transcript.Children.Count - 1);
+        _session.ResumeConversation(thread.ToAIMessages());
+        await SendMessageAsync(newText);
     }
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

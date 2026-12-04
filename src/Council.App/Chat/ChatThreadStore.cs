@@ -12,6 +12,11 @@ public sealed class ChatThread
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.Now;
     public bool Pinned { get; set; }
+
+    /// <summary>Temporary chats are never written to disk or shown in history.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Temporary { get; set; }
+
     public List<ChatThreadMessage> Messages { get; set; } = [];
 
     public IEnumerable<AIMessage> ToAIMessages() =>
@@ -73,6 +78,8 @@ public sealed class ChatThreadStore
     public async Task SaveAsync(ChatThread thread, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(thread);
+        if (thread.Temporary)
+            return;
         if (!IsSafeId(thread.Id))
             throw new ArgumentException("Invalid chat thread id.", nameof(thread));
 
@@ -106,6 +113,27 @@ public sealed class ChatThreadStore
                 File.Delete(path);
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>Formats a chat as a Markdown document for export.</summary>
+    public static string ToMarkdown(ChatThread thread)
+    {
+        ArgumentNullException.ThrowIfNull(thread);
+        var builder = new System.Text.StringBuilder();
+        builder.Append("# ").AppendLine(thread.Title);
+        builder.AppendLine();
+        builder.Append("_Exported from JARVIS on ").Append(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm")).AppendLine("_");
+        foreach (var message in thread.Messages)
+        {
+            builder.AppendLine();
+            builder.Append("## ").Append(message.Role == "user" ? "You" : "JARVIS");
+            if (message.Role != "user" && !string.IsNullOrWhiteSpace(message.Model))
+                builder.Append(" (").Append(message.Model).Append(')');
+            builder.AppendLine();
+            builder.AppendLine();
+            builder.AppendLine(message.Content.Trim());
+        }
+        return builder.ToString();
     }
 
     /// <summary>Creates a short sidebar title from the first user prompt.</summary>
