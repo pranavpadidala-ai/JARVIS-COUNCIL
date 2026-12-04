@@ -5,30 +5,43 @@ package ai.pranavpadidala.jarvisphone.ui
 import ai.pranavpadidala.jarvisphone.ChatMessage
 import ai.pranavpadidala.jarvisphone.ChatThread
 import ai.pranavpadidala.jarvisphone.ChatViewModel
+import ai.pranavpadidala.jarvisphone.FileAttachment
 import ai.pranavpadidala.jarvisphone.MessageStatus
 import ai.pranavpadidala.jarvisphone.Role
+import ai.pranavpadidala.jarvisphone.Speaker
 import ai.pranavpadidala.jarvisphone.UiState
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Stop
@@ -40,9 +53,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -50,11 +67,13 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
-/** Actions the screen needs from the host Activity (speech, sharing). */
+/** Actions the screen needs from the host Activity. */
 class PlatformActions(
+    val speaker: Speaker,
     val speak: (String) -> Unit,
     val share: (String) -> Unit,
     val startVoiceInput: () -> Unit
@@ -82,10 +101,33 @@ private fun ChatShell(
     input: String,
     onInputChange: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     var renameTarget by remember { mutableStateOf<ChatThread?>(null) }
     var deleteTarget by remember { mutableStateOf<ChatThread?>(null) }
+    var editing by remember { mutableStateOf<ChatMessage?>(null) }
+    var voiceMode by remember { mutableStateOf(false) }
+
+    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+        uris.forEach(viewModel::attachImage)
+    }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::attachFile)
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) voiceMode = true
+        else scope.launch { snackbar.showSnackbar("Voice mode needs microphone permission.") }
+    }
+
+    LaunchedEffect(state.notice) {
+        state.notice?.let {
+            snackbar.showSnackbar(it)
+            viewModel.clearNotice()
+        }
+    }
+    LaunchedEffect(state.currentThreadId) { editing = null }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -103,12 +145,18 @@ private fun ChatShell(
     ) {
         Scaffold(
             containerColor = JarvisColors.Background,
+            snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 ChatTopBar(
                     state = state,
                     onMenu = { scope.launch { drawerState.open() } },
-                    onNewChat = viewModel::newChat,
-                    onSettings = viewModel::openSettings
+                    onNewChat = { viewModel.newChat() },
+                    onSettings = viewModel::openSettings,
+                    onSelectModel = viewModel::selectModel,
+                    onToggleTemporary = viewModel::toggleTemporary,
+                    onShareChat = { state.currentThread?.let { platform.share(viewModel.exportMarkdown(it.id)) } },
+                    onRename = { renameTarget = state.currentThread },
+                    onDelete = { deleteTarget = state.currentThread }
                 )
             },
             bottomBar = {
@@ -118,19 +166,31 @@ private fun ChatShell(
                         .navigationBarsPadding()
                         .imePadding()
                 ) {
-                    if (state.currentThread?.messages.isNullOrEmpty()) {
+                    if (state.currentThread?.messages.isNullOrEmpty() && editing == null) {
                         SuggestionRow { prompt -> viewModel.send(prompt) }
                     }
                     Composer(
+                        state = state,
+                        viewModel = viewModel,
                         value = input,
-                        generating = state.generating,
-                        onStop = viewModel::stop,
+                        editing = editing,
+                        onCancelEdit = { editing = null; onInputChange("") },
                         onValueChange = onInputChange,
                         onSend = {
-                            viewModel.send(input)
+                            viewModel.send(input, editOf = editing?.id)
+                            editing = null
                             onInputChange("")
                         },
                         onMic = platform.startVoiceInput,
+                        onVoiceMode = {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                voiceMode = true
+                            } else {
+                                micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        onPickImages = { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        onPickFile = { pickFile.launch(arrayOf("text/*", "application/json", "application/xml", "application/javascript")) },
                         onQuickCommand = { command, sendNow ->
                             if (sendNow) viewModel.send(command) else onInputChange(command)
                         }
@@ -145,12 +205,25 @@ private fun ChatShell(
             ) {
                 val thread = state.currentThread
                 if (thread == null || thread.messages.isEmpty()) {
-                    EmptyState()
+                    EmptyState(state.isTemporary)
                 } else {
-                    MessageList(thread, viewModel, platform, state.generating)
+                    MessageList(
+                        thread = thread,
+                        viewModel = viewModel,
+                        platform = platform,
+                        generating = state.generating,
+                        onEdit = { message ->
+                            editing = message
+                            onInputChange(message.text)
+                        }
+                    )
                 }
             }
         }
+    }
+
+    if (voiceMode) {
+        VoiceModeOverlay(viewModel = viewModel, speaker = platform.speaker, onClose = { voiceMode = false })
     }
 
     renameTarget?.let { thread ->
@@ -192,9 +265,16 @@ private fun ChatTopBar(
     state: UiState,
     onMenu: () -> Unit,
     onNewChat: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onToggleTemporary: () -> Unit,
+    onShareChat: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    var modelMenu by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    val hasMessages = state.currentThread?.messages?.isNotEmpty() == true
     CenterAlignedTopAppBar(
         colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = JarvisColors.Background),
         navigationIcon = {
@@ -205,7 +285,7 @@ private fun ChatTopBar(
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { menuOpen = true }
+                        .clickable { modelMenu = true }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -215,33 +295,71 @@ private fun ChatTopBar(
                             Text(it.model, fontSize = 11.sp, color = JarvisColors.TextSecondary, maxLines = 1)
                         }
                     }
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = JarvisColors.TextSecondary)
+                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Switch model", tint = JarvisColors.TextSecondary)
                 }
                 DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
+                    expanded = modelMenu,
+                    onDismissRequest = { modelMenu = false },
                     containerColor = JarvisColors.Surface
                 ) {
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(state.config?.provider?.label ?: "No AI configured", fontWeight = FontWeight.Medium)
-                                state.config?.let { Text(it.model, fontSize = 12.sp, color = JarvisColors.TextSecondary) }
-                            }
-                        },
-                        leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
-                        onClick = {},
-                        enabled = false
+                    Text(
+                        state.config?.provider?.label ?: "No AI configured",
+                        fontSize = 12.sp,
+                        color = JarvisColors.TextTertiary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                     )
+                    state.config?.allModels?.forEach { model ->
+                        DropdownMenuItem(
+                            text = { Text(model) },
+                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                            trailingIcon = {
+                                if (model == state.config?.model) Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = JarvisColors.Accent)
+                            },
+                            onClick = { modelMenu = false; onSelectModel(model) }
+                        )
+                    }
+                    HorizontalDivider(color = JarvisColors.Border)
                     DropdownMenuItem(
-                        text = { Text("Change model or provider") },
+                        text = { Text("Models & provider…") },
                         leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                        onClick = { menuOpen = false; onSettings() }
+                        onClick = { modelMenu = false; onSettings() }
                     )
                 }
             }
         },
         actions = {
+            if (!hasMessages) {
+                IconButton(onClick = onToggleTemporary) {
+                    Icon(
+                        if (state.isTemporary) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (state.isTemporary) "Turn off temporary chat" else "Temporary chat",
+                        tint = if (state.isTemporary) JarvisColors.Accent else JarvisColors.TextPrimary
+                    )
+                }
+            } else {
+                Box {
+                    IconButton(onClick = { moreMenu = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "Chat options") }
+                    DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }, containerColor = JarvisColors.Surface) {
+                        DropdownMenuItem(
+                            text = { Text("Share chat") },
+                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                            onClick = { moreMenu = false; onShareChat() }
+                        )
+                        if (state.currentThread?.temporary == false) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                onClick = { moreMenu = false; onRename() }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = JarvisColors.Danger) },
+                            leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = JarvisColors.Danger) },
+                            onClick = { moreMenu = false; onDelete() }
+                        )
+                    }
+                }
+            }
             IconButton(onClick = onNewChat) { Icon(Icons.Outlined.EditNote, contentDescription = "New chat") }
         }
     )
@@ -299,7 +417,7 @@ private fun ChatDrawer(
             Spacer(Modifier.height(8.dp))
             DrawerRow(Icons.Outlined.EditNote, "New chat", onNewChat)
 
-            val filtered = state.threads.filter { thread ->
+            val filtered = state.historyThreads.filter { thread ->
                 query.isBlank() || thread.title.contains(query, ignoreCase = true) ||
                     thread.messages.any { it.text.contains(query, ignoreCase = true) }
             }
@@ -454,7 +572,7 @@ private fun groupFor(thread: ChatThread): String {
 // ------------------------------------------------------------------ conversation
 
 @Composable
-private fun EmptyState() {
+private fun EmptyState(temporary: Boolean) {
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val greeting = when {
         hour < 5 -> "Working late?"
@@ -473,7 +591,20 @@ private fun EmptyState() {
         Spacer(Modifier.height(18.dp))
         Text(greeting, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
-        Text("What can I help with?", fontSize = 16.sp, color = JarvisColors.TextSecondary)
+        Text(
+            if (temporary) "Temporary chat" else "What can I help with?",
+            fontSize = 16.sp,
+            color = JarvisColors.TextSecondary
+        )
+        if (temporary) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "This chat won't appear in your history or be saved on this phone.",
+                fontSize = 13.sp,
+                color = JarvisColors.TextTertiary,
+                style = TextStyle(textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            )
+        }
     }
 }
 
@@ -518,57 +649,337 @@ private fun SuggestionRow(onPick: (String) -> Unit) {
     }
 }
 
+
+// ------------------------------------------------------------------ conversation
+
 @Composable
-private fun MessageList(thread: ChatThread, viewModel: ChatViewModel, platform: PlatformActions, generating: Boolean) {
+private fun MessageList(
+    thread: ChatThread,
+    viewModel: ChatViewModel,
+    platform: PlatformActions,
+    generating: Boolean,
+    onEdit: (ChatMessage) -> Unit
+) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val messages = thread.messages
     val lastLength = messages.lastOrNull()?.text?.length ?: 0
     LaunchedEffect(thread.id, messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
     LaunchedEffect(lastLength) {
-        // Keep the streaming reply in view, like ChatGPT does.
+        // Keep the streaming reply in view.
         if (generating && messages.isNotEmpty()) listState.scrollToItem(messages.size - 1, Int.MAX_VALUE / 2)
     }
     val lastAssistant = messages.indexOfLast { it.role == Role.Assistant }
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
-            if (message.role == Role.User) {
-                UserMessage(message)
-            } else {
-                AssistantMessage(
-                    message = message,
-                    platform = platform,
-                    onRegenerate = if (index == lastAssistant && !generating && message.model != "on-device") viewModel::regenerate else null
-                )
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                if (message.role == Role.User) {
+                    UserMessage(message, viewModel, onEdit = if (generating) null else ({ onEdit(message) }))
+                } else {
+                    AssistantMessage(
+                        message = message,
+                        platform = platform,
+                        onRegenerate = if (index == lastAssistant && !generating && message.model != ChatViewModel.ON_DEVICE) viewModel::regenerate else null
+                    )
+                }
+            }
+        }
+        if (listState.canScrollForward && !generating) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { listState.animateScrollToItem(messages.size - 1, Int.MAX_VALUE / 2) } },
+                containerColor = JarvisColors.Surface,
+                contentColor = JarvisColors.TextPrimary,
+                shape = CircleShape,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp)
+            ) {
+                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Scroll to latest")
             }
         }
     }
 }
 
 @Composable
-private fun UserMessage(message: ChatMessage) {
+private fun UserMessage(message: ChatMessage, viewModel: ChatViewModel, onEdit: (() -> Unit)?) {
     val clipboard = LocalClipboardManager.current
+    var menu by remember { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxWidth()
             .padding(top = 10.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.End
     ) {
+        if (message.images.isNotEmpty()) {
+            Row(
+                Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                message.images.forEach { id -> AttachedImage(id, viewModel, size = 120) }
+            }
+        }
+        message.files.forEach { file -> FileChip(file, onRemove = null, modifier = Modifier.padding(bottom = 6.dp)) }
+        if (message.text.isNotBlank()) {
+            Box {
+                Box(
+                    Modifier
+                        .widthIn(max = 300.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(JarvisColors.UserBubble)
+                        .combinedClickable(onClick = {}, onLongClick = { menu = true })
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text(message.text, fontSize = 16.sp, lineHeight = 23.sp)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = JarvisColors.Surface) {
+                    DropdownMenuItem(
+                        text = { Text("Copy") },
+                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        onClick = { menu = false; clipboard.setText(AnnotatedString(message.text)) }
+                    )
+                    if (onEdit != null) {
+                        DropdownMenuItem(
+                            text = { Text("Edit message") },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                            onClick = { menu = false; onEdit() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachedImage(id: String, viewModel: ChatViewModel, size: Int, onRemove: (() -> Unit)? = null) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, id) {
+        value = viewModel.loadImage(id)?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    Box(
+        Modifier
+            .size(size.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(JarvisColors.Surface)
+    ) {
+        bitmap?.let {
+            Image(it, contentDescription = "Attached image", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        if (onRemove != null) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC000000))
+                    .clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileChip(file: FileAttachment, onRemove: (() -> Unit)?, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .widthIn(max = 260.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(JarvisColors.Surface)
+            .border(1.dp, JarvisColors.Border, RoundedCornerShape(14.dp))
+            .padding(start = 10.dp, end = if (onRemove == null) 12.dp else 2.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Box(
             Modifier
-                .widthIn(max = 300.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(JarvisColors.UserBubble)
-                .combinedClickable(onClick = {}, onLongClick = { clipboard.setText(AnnotatedString(message.text)) })
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .size(32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(JarvisColors.AccentDeep),
+            contentAlignment = Alignment.Center
         ) {
-            Text(message.text, fontSize = 16.sp, lineHeight = 23.sp)
+            Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(18.dp))
         }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(file.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+            Text("${file.text.length} characters", fontSize = 11.sp, color = JarvisColors.TextSecondary)
+        }
+        if (onRemove != null) {
+            IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ composer
+
+@Composable
+private fun Composer(
+    state: UiState,
+    viewModel: ChatViewModel,
+    value: String,
+    editing: ChatMessage?,
+    onCancelEdit: () -> Unit,
+    onValueChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onMic: () -> Unit,
+    onVoiceMode: () -> Unit,
+    onPickImages: () -> Unit,
+    onPickFile: () -> Unit,
+    onQuickCommand: (String, Boolean) -> Unit
+) {
+    var plusMenu by remember { mutableStateOf(false) }
+    val hasDraft = value.isNotBlank() || state.draftImages.isNotEmpty() || state.draftFiles.isNotEmpty()
+    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+        if (editing != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp, start = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.Edit, contentDescription = null, tint = JarvisColors.Accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Editing message — the chat continues from here", fontSize = 12.sp, color = JarvisColors.TextSecondary, modifier = Modifier.weight(1f))
+                IconButton(onClick = onCancelEdit, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Cancel edit", modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(JarvisColors.Surface)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+        ) {
+            if (state.draftImages.isNotEmpty() || state.draftFiles.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 8.dp, top = 8.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    state.draftImages.forEach { id -> AttachedImage(id, viewModel, size = 64, onRemove = { viewModel.removeDraftImage(id) }) }
+                    state.draftFiles.forEach { file -> FileChip(file, onRemove = { viewModel.removeDraftFile(file) }) }
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp)
+            ) {
+                if (value.isEmpty()) Text("Message JARVIS", color = JarvisColors.TextTertiary, fontSize = 16.sp)
+                BasicTextField(
+                    value = value,
+                    onValueChange = { onValueChange(it.take(20_000)) },
+                    textStyle = TextStyle(color = JarvisColors.TextPrimary, fontSize = 16.sp, lineHeight = 22.sp),
+                    cursorBrush = SolidColor(JarvisColors.Accent),
+                    maxLines = 8,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    IconButton(onClick = { plusMenu = true }) {
+                        Icon(Icons.Outlined.Add, contentDescription = "Attach and commands", tint = JarvisColors.TextSecondary)
+                    }
+                    DropdownMenu(expanded = plusMenu, onDismissRequest = { plusMenu = false }, containerColor = JarvisColors.Surface) {
+                        DropdownMenuItem(
+                            text = { Text("Photos") },
+                            leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
+                            onClick = { plusMenu = false; onPickImages() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Text file") },
+                            leadingIcon = { Icon(Icons.Outlined.AttachFile, contentDescription = null) },
+                            onClick = { plusMenu = false; onPickFile() }
+                        )
+                        HorizontalDivider(color = JarvisColors.Border)
+                        DropdownMenuItem(
+                            text = { Text("Remember something") },
+                            leadingIcon = { Icon(Icons.Outlined.Bookmark, contentDescription = null) },
+                            onClick = { plusMenu = false; onQuickCommand("/remember ", false) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Show my memories") },
+                            leadingIcon = { Icon(Icons.Outlined.Psychology, contentDescription = null) },
+                            onClick = { plusMenu = false; onQuickCommand("/memories", true) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Help") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = null) },
+                            onClick = { plusMenu = false; onQuickCommand("/help", true) }
+                        )
+                    }
+                }
+                if (state.canSearchWeb) {
+                    FilterChip(
+                        selected = state.webSearch,
+                        onClick = viewModel::toggleWebSearch,
+                        label = { Text("Search", fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = Color.Transparent,
+                            labelColor = JarvisColors.TextSecondary,
+                            iconColor = JarvisColors.TextSecondary,
+                            selectedContainerColor = JarvisColors.Accent.copy(alpha = 0.18f),
+                            selectedLabelColor = JarvisColors.Accent,
+                            selectedLeadingIconColor = JarvisColors.Accent
+                        )
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                when {
+                    state.generating -> RoundButton(Icons.Filled.Stop, "Stop", viewModel::stop)
+                    hasDraft -> RoundButton(Icons.Filled.ArrowUpward, "Send", onSend)
+                    else -> {
+                        IconButton(onClick = onMic) {
+                            Icon(Icons.Outlined.Mic, contentDescription = "Dictate", tint = JarvisColors.TextSecondary)
+                        }
+                        RoundButton(Icons.Outlined.GraphicEq, "Voice mode", onVoiceMode)
+                    }
+                }
+            }
+        }
+        Text(
+            if (state.isTemporary) "Temporary chat · not saved" else "JARVIS can make mistakes. Check important info.",
+            fontSize = 11.sp,
+            color = JarvisColors.TextTertiary,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .padding(top = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun RoundButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .padding(end = 2.dp)
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(JarvisColors.TextPrimary)
+    ) {
+        Icon(icon, contentDescription = description, tint = Color(0xFF0D0D0D), modifier = Modifier.size(20.dp))
     }
 }
 
@@ -648,99 +1059,4 @@ private fun PulsingDot(size: Int = 8) {
             .clip(CircleShape)
             .background(JarvisColors.Accent)
     )
-}
-
-// ------------------------------------------------------------------ composer
-
-@Composable
-private fun Composer(
-    value: String,
-    generating: Boolean,
-    onStop: () -> Unit,
-    onValueChange: (String) -> Unit,
-    onSend: () -> Unit,
-    onMic: () -> Unit,
-    onQuickCommand: (String, Boolean) -> Unit
-) {
-    var commandsOpen by remember { mutableStateOf(false) }
-    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(JarvisColors.Surface)
-                .padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Box {
-                IconButton(onClick = { commandsOpen = true }) {
-                    Icon(Icons.Outlined.Add, contentDescription = "Commands", tint = JarvisColors.TextSecondary)
-                }
-                DropdownMenu(expanded = commandsOpen, onDismissRequest = { commandsOpen = false }, containerColor = JarvisColors.Surface) {
-                    listOf(
-                        Triple("Remember something", "/remember ", false),
-                        Triple("Show my memories", "/memories", true),
-                        Triple("Help", "/help", true)
-                    ).forEach { (label, command, sendNow) ->
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            trailingIcon = { Text(command.trim(), fontSize = 12.sp, color = JarvisColors.TextTertiary) },
-                            onClick = { commandsOpen = false; onQuickCommand(command, sendNow) }
-                        )
-                    }
-                }
-            }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .padding(vertical = 12.dp)
-            ) {
-                if (value.isEmpty()) Text("Message JARVIS", color = JarvisColors.TextTertiary, fontSize = 16.sp)
-                BasicTextField(
-                    value = value,
-                    onValueChange = { onValueChange(it.take(2000)) },
-                    textStyle = TextStyle(color = JarvisColors.TextPrimary, fontSize = 16.sp, lineHeight = 22.sp),
-                    cursorBrush = SolidColor(JarvisColors.Accent),
-                    maxLines = 6,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (generating) {
-                IconButton(
-                    onClick = onStop,
-                    modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(JarvisColors.TextPrimary)
-                ) {
-                    Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = Color(0xFF0D0D0D))
-                }
-            } else if (value.isBlank()) {
-                IconButton(onClick = onMic) {
-                    Icon(Icons.Outlined.Mic, contentDescription = "Voice input", tint = JarvisColors.TextSecondary)
-                }
-            } else {
-                IconButton(
-                    onClick = onSend,
-                    modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(JarvisColors.TextPrimary)
-                ) {
-                    Icon(Icons.Filled.ArrowUpward, contentDescription = "Send", tint = Color(0xFF0D0D0D))
-                }
-            }
-        }
-        Text(
-            "JARVIS can make mistakes. Check important info.",
-            fontSize = 11.sp,
-            color = JarvisColors.TextTertiary,
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .padding(top = 6.dp)
-        )
-    }
 }

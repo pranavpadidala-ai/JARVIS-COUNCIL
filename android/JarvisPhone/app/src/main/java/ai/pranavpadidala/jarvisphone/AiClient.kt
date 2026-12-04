@@ -10,7 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.coroutineContext
 
-data class Turn(val role: Role, val text: String)
+/** One message sent to the model. [images] are base64 JPEGs. */
+data class Turn(val role: Role, val text: String, val images: List<String> = emptyList())
 
 /**
  * Streams a reply straight from the configured AI provider. The phone talks to
@@ -26,9 +27,10 @@ class AiClient(private val config: AiConfig) {
     }
 
     /** Streams the reply, calling [onDelta] with each new piece of text. Returns the full reply. */
-    suspend fun stream(system: String, turns: List<Turn>, onDelta: (String) -> Unit): String =
+    suspend fun stream(system: String, turns: List<Turn>, webSearch: Boolean = false, onDelta: (String) -> Unit): String =
         withContext(Dispatchers.IO) {
-            val (url, body, headers) = buildRequest(system, turns)
+            sources.clear()
+            val (url, body, headers) = buildRequest(system, turns, webSearch)
             val connection = URL(url).openConnection() as HttpURLConnection
             active = connection
             val reply = StringBuilder()
@@ -61,6 +63,12 @@ class AiClient(private val config: AiConfig) {
                         }
                     }
                 }
+                if (sources.isNotEmpty()) {
+                    val list = sources.entries.mapIndexed { i, (uri, title) -> "${i + 1}. [${title.ifBlank { uri }}]($uri)" }
+                    val block = "\n\n**Sources**\n" + list.joinToString("\n")
+                    reply.append(block)
+                    onDelta(block)
+                }
                 reply.toString()
             } finally {
                 active = null
@@ -68,22 +76,30 @@ class AiClient(private val config: AiConfig) {
             }
         }
 
-    private fun buildRequest(system: String, turns: List<Turn>): Triple<String, JSONObject, Map<String, String>> {
+    /** Web sources returned by Gemini search grounding: uri -> title. */
+    private val sources = LinkedHashMap<String, String>()
+
+    private fun buildRequest(system: String, turns: List<Turn>, webSearch: Boolean): Triple<String, JSONObject, Map<String, String>> {
         val base = config.baseUrl.trim().trimEnd('/')
         val bearer = if (config.apiKey.isNotBlank()) mapOf("Authorization" to "Bearer ${config.apiKey.trim()}") else emptyMap()
         return when (config.provider) {
             Provider.Gemini -> {
                 val contents = JSONArray()
                 turns.forEach { turn ->
+                    val parts = JSONArray().put(JSONObject().put("text", turn.text))
+                    turn.images.forEach { image ->
+                        parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", image)))
+                    }
                     contents.put(
                         JSONObject()
                             .put("role", if (turn.role == Role.User) "user" else "model")
-                            .put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+                            .put("parts", parts)
                     )
                 }
                 val body = JSONObject()
                     .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                     .put("contents", contents)
+                if (webSearch) body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 Triple(
                     "${base.ifBlank { Provider.Gemini.defaultBaseUrl }}/v1beta/models/${config.model.trim()}:streamGenerateContent?alt=sse",
                     body,
@@ -103,7 +119,16 @@ class AiClient(private val config: AiConfig) {
                     .put("model", config.model.trim())
                     .put("stream", true)
                     .put("think", false)
-                    .put("messages", openAiMessages(system, turns))
+                    .put("messages", JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", system))
+                        turns.forEach { turn ->
+                            val message = JSONObject()
+                                .put("role", if (turn.role == Role.User) "user" else "assistant")
+                                .put("content", turn.text)
+                            if (turn.images.isNotEmpty()) message.put("images", JSONArray(turn.images))
+                            put(message)
+                        }
+                    })
                 Triple("$base/api/chat", body, bearer)
             }
         }
@@ -111,7 +136,21 @@ class AiClient(private val config: AiConfig) {
 
     private fun openAiMessages(system: String, turns: List<Turn>) = JSONArray().apply {
         put(JSONObject().put("role", "system").put("content", system))
-        turns.forEach { put(JSONObject().put("role", if (it.role == Role.User) "user" else "assistant").put("content", it.text)) }
+        turns.forEach { turn ->
+            val role = if (turn.role == Role.User) "user" else "assistant"
+            if (turn.images.isEmpty()) {
+                put(JSONObject().put("role", role).put("content", turn.text))
+            } else {
+                val content = JSONArray().put(JSONObject().put("type", "text").put("text", turn.text))
+                turn.images.forEach { image ->
+                    content.put(
+                        JSONObject().put("type", "image_url")
+                            .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$image"))
+                    )
+                }
+                put(JSONObject().put("role", role).put("content", content))
+            }
+        }
     }
 
     /** Returns the text delta in one streamed line, [DONE] at the end, or null to skip the line. */
@@ -128,8 +167,15 @@ class AiClient(private val config: AiConfig) {
                 Provider.Gemini -> {
                     if (!line.startsWith("data:")) return null
                     val json = JSONObject(line.removePrefix("data:").trim())
-                    val parts = json.optJSONArray("candidates")?.optJSONObject(0)
-                        ?.optJSONObject("content")?.optJSONArray("parts") ?: return null
+                    val candidate = json.optJSONArray("candidates")?.optJSONObject(0) ?: return null
+                    candidate.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")?.let { chunks ->
+                        for (i in 0 until chunks.length()) {
+                            val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                            val uri = web.optString("uri")
+                            if (uri.isNotBlank()) sources[uri] = web.optString("title")
+                        }
+                    }
+                    val parts = candidate.optJSONObject("content")?.optJSONArray("parts") ?: return ""
                     buildString {
                         for (i in 0 until parts.length()) {
                             val part = parts.getJSONObject(i)

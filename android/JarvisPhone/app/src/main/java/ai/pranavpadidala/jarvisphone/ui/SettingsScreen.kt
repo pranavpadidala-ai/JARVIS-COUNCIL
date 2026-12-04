@@ -41,6 +41,10 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
     var model by remember { mutableStateOf(state.config?.model ?: provider.defaultModel) }
     var baseUrl by remember { mutableStateOf(state.config?.baseUrl ?: "") }
     var apiKey by remember { mutableStateOf(state.config?.apiKey ?: "") }
+    var otherModels by remember { mutableStateOf(state.config?.otherModels?.joinToString(", ") ?: "") }
+    var name by remember { mutableStateOf(state.profile.name) }
+    var about by remember { mutableStateOf(state.profile.about) }
+    var style by remember { mutableStateOf(state.profile.style) }
     var showKey by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -91,6 +95,7 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
                             model = option.defaultModel
                             baseUrl = if (option.needsUrl) "" else option.defaultBaseUrl
                             apiKey = ""
+                            otherModels = ""
                             error = null
                         }
                     }
@@ -117,6 +122,7 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
                 )
             }
             Field("Model", model, { model = it.trim(); error = null }, provider.defaultModel.ifBlank { "model name" }, KeyboardType.Text)
+            Field("More models for the switcher (optional)", otherModels, { otherModels = it; error = null }, "comma-separated, e.g. gemini-3.6-pro", KeyboardType.Text)
             Field(
                 label = if (provider.needsKey) "API key" else "API key (optional)",
                 value = apiKey,
@@ -148,7 +154,8 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
             Button(
                 onClick = {
                     busy = true
-                    viewModel.saveConfig(AiConfig(provider, model, baseUrl, apiKey)) { result ->
+                    val extra = otherModels.split(',').map { it.trim() }.filter { it.isNotEmpty() && it != model }
+                    viewModel.saveConfig(AiConfig(provider, model, baseUrl, apiKey, extra)) { result ->
                         busy = false
                         error = result
                     }
@@ -172,6 +179,29 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
                 TextButton(onClick = viewModel::forgetConfig, modifier = Modifier.fillMaxWidth()) {
                     Text("Remove saved provider and key", color = JarvisColors.Danger)
                 }
+            }
+
+            SectionTitle("Personalization")
+            Text(
+                "Custom instructions JARVIS follows in every chat.",
+                fontSize = 12.sp,
+                color = JarvisColors.TextTertiary,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+            Field("What should JARVIS call you?", name, { name = it.take(60) }, "Your name or nickname", KeyboardType.Text)
+            MultiField("What should JARVIS know about you?", about, { about = it.take(1500) }, "Work, interests, location, goals…")
+            MultiField("How should JARVIS respond?", style, { style = it.take(1500) }, "e.g. Be concise, use metric units, explain with examples")
+            OutlinedButton(
+                onClick = { viewModel.saveProfile(ai.pranavpadidala.jarvisphone.Profile(name.trim(), about.trim(), style.trim())) },
+                shape = RoundedCornerShape(28.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                Text("Save personalization", color = JarvisColors.TextPrimary)
+            }
+            state.notice?.takeIf { it == "Personalization saved" }?.let {
+                Text("Saved ✓", color = JarvisColors.Success, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             }
 
             SectionTitle("Memory")
@@ -266,6 +296,28 @@ private fun Field(
         visualTransformation = visual,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         trailingIcon = trailing,
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = JarvisColors.Accent,
+            unfocusedBorderColor = JarvisColors.Border,
+            focusedLabelColor = JarvisColors.Accent,
+            cursorColor = JarvisColors.Accent
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun MultiField(label: String, value: String, onChange: (String) -> Unit, placeholder: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        placeholder = { Text(placeholder, color = JarvisColors.TextTertiary) },
+        minLines = 2,
+        maxLines = 6,
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = JarvisColors.Accent,

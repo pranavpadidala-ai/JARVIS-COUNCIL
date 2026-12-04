@@ -15,8 +15,14 @@ data class ChatMessage(
     val text: String,
     val createdAt: Long = System.currentTimeMillis(),
     val status: MessageStatus = MessageStatus.Done,
-    val model: String? = null
+    val model: String? = null,
+    /** Ids of encrypted images attached by the user (see [AttachmentStore]). */
+    val images: List<String> = emptyList(),
+    /** Text files attached by the user. */
+    val files: List<FileAttachment> = emptyList()
 )
+
+data class FileAttachment(val name: String, val text: String)
 
 data class ChatThread(
     val id: String = UUID.randomUUID().toString(),
@@ -24,6 +30,8 @@ data class ChatThread(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val pinned: Boolean = false,
+    /** Temporary chats are never saved and don't appear in history. */
+    val temporary: Boolean = false,
     val messages: List<ChatMessage> = emptyList()
 )
 
@@ -43,7 +51,7 @@ class ChatRepository(context: Context) {
 
     fun save(threads: List<ChatThread>) {
         val array = JSONArray()
-        threads.take(MAX_THREADS).forEach { array.put(threadToJson(it)) }
+        threads.filterNot { it.temporary }.take(MAX_THREADS).forEach { array.put(threadToJson(it)) }
         store.write(array.toString())
     }
 
@@ -63,6 +71,10 @@ class ChatRepository(context: Context) {
                         .put("createdAt", message.createdAt)
                         .put("status", message.status.name)
                         .put("model", message.model ?: "")
+                        .put("images", JSONArray(message.images))
+                        .put("files", JSONArray().apply {
+                            message.files.forEach { put(JSONObject().put("name", it.name).put("text", it.text)) }
+                        })
                 )
             }
         })
@@ -85,7 +97,11 @@ class ChatRepository(context: Context) {
                     // A reply interrupted by closing the app is shown as stopped.
                     status = runCatching { MessageStatus.valueOf(m.getString("status")) }.getOrDefault(MessageStatus.Done)
                         .let { if (it == MessageStatus.Streaming) MessageStatus.Stopped else it },
-                    model = m.optString("model").takeIf { it.isNotBlank() }
+                    model = m.optString("model").takeIf { it.isNotBlank() },
+                    images = m.optJSONArray("images")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                    files = m.optJSONArray("files")?.let { a ->
+                        (0 until a.length()).map { FileAttachment(a.getJSONObject(it).optString("name"), a.getJSONObject(it).optString("text")) }
+                    } ?: emptyList()
                 )
             }
         )

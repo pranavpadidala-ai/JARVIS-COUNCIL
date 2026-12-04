@@ -8,7 +8,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -17,6 +16,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,8 +30,8 @@ import androidx.compose.runtime.setValue
  */
 class MainActivity : ComponentActivity() {
     private val viewModel: ChatViewModel by viewModels()
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private lateinit var speaker: Speaker
+    private var speaking: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -38,6 +40,7 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         window.decorView.setBackgroundColor(0xFF212121.toInt())
+        speaker = Speaker(this)
 
         setContent {
             JarvisTheme {
@@ -53,6 +56,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val platform = PlatformActions(
+                    speaker = speaker,
                     speak = this@MainActivity::speak,
                     share = this@MainActivity::share,
                     startVoiceInput = {
@@ -72,33 +76,28 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        tts?.stop()
+        speaking?.cancel()
+        speaker.stop()
         super.onStop()
     }
 
     override fun onDestroy() {
-        tts?.shutdown()
-        tts = null
+        speaker.shutdown()
         super.onDestroy()
     }
 
+    /** "Read aloud": tapping again on another reply replaces the current speech. */
     private fun speak(text: String) {
-        val clean = text.replace(Regex("```[\\s\\S]*?```"), " code omitted. ")
-            .replace(Regex("[*_`#>]"), "")
-        val existing = tts
-        if (existing != null && ttsReady) {
-            existing.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
-            return
-        }
-        tts = TextToSpeech(this) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
-            else Toast.makeText(this, "Text-to-speech isn't available.", Toast.LENGTH_SHORT).show()
+        speaking?.cancel()
+        speaking = lifecycleScope.launch {
+            if (!speaker.speak(text)) {
+                Toast.makeText(this@MainActivity, "Text-to-speech isn't available.", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     private fun share(text: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-        startActivity(Intent.createChooser(send, "Share reply"))
+        startActivity(Intent.createChooser(send, "Share"))
     }
 }

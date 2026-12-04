@@ -80,8 +80,12 @@ data class AiConfig(
     val provider: Provider,
     val model: String,
     val baseUrl: String,
-    val apiKey: String
-)
+    val apiKey: String,
+    /** Extra models offered in the top-bar model switcher. */
+    val otherModels: List<String> = emptyList()
+) {
+    val allModels: List<String> get() = (listOf(model) + otherModels).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+}
 
 class AiConfigStore(context: Context) {
     private val store = SecureStore(context, "ai_config")
@@ -93,7 +97,8 @@ class AiConfigStore(context: Context) {
                 provider = Provider.valueOf(json.getString("provider")),
                 model = json.getString("model"),
                 baseUrl = json.optString("baseUrl"),
-                apiKey = json.optString("apiKey")
+                apiKey = json.optString("apiKey"),
+                otherModels = json.optJSONArray("otherModels")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
             )
         }.getOrNull()
     }
@@ -104,6 +109,7 @@ class AiConfigStore(context: Context) {
             .put("model", config.model)
             .put("baseUrl", config.baseUrl)
             .put("apiKey", config.apiKey)
+            .put("otherModels", JSONArray(config.otherModels))
             .toString()
     )
 
@@ -122,4 +128,31 @@ class MemoryStore(context: Context) {
     } ?: emptyList()
 
     fun save(facts: List<String>) = store.write(JSONArray(facts).toString())
+}
+
+/** Custom instructions, like ChatGPT's "Customize" / Claude's profile preferences. */
+data class Profile(val name: String = "", val about: String = "", val style: String = "") {
+    val isEmpty: Boolean get() = name.isBlank() && about.isBlank() && style.isBlank()
+}
+
+class ProfileStore(context: Context) {
+    private val store = SecureStore(context, "profile")
+
+    fun load(): Profile = store.read()?.let { text ->
+        runCatching {
+            val json = JSONObject(text)
+            Profile(json.optString("name"), json.optString("about"), json.optString("style"))
+        }.getOrNull()
+    } ?: Profile()
+
+    fun save(profile: Profile) = store.write(
+        JSONObject().put("name", profile.name).put("about", profile.about).put("style", profile.style).toString()
+    )
+}
+
+/** Encrypted storage for images attached to chats (JPEG, base64, one file per image). */
+class AttachmentStore(private val context: Context) {
+    fun save(id: String, jpegBase64: String) = SecureStore(context, "img_$id").write(jpegBase64)
+    fun loadBase64(id: String): String? = SecureStore(context, "img_$id").read()
+    fun delete(id: String) = SecureStore(context, "img_$id").delete()
 }
