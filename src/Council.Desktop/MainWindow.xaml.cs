@@ -90,12 +90,9 @@ public partial class MainWindow : Window
     private Forms.NotifyIcon CreateTrayIcon()
     {
         var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("Open JARVIS", null, (_, _) => App.OpenChat());
+        menu.Items.Add("New chat", null, (_, _) => App.OpenChat(startNewChat: true));
         menu.Items.Add("Open Command Center", null, (_, _) => RestoreFromTray());
-        menu.Items.Add("Open JARVIS Chat", null, (_, _) =>
-        {
-            RestoreFromTray();
-            OpenChatWithPrompt(null);
-        });
         _wakeWordMenuItem = new Forms.ToolStripMenuItem("Listen for Hey JARVIS")
         {
             CheckOnClick = true,
@@ -113,7 +110,7 @@ public partial class MainWindow : Window
             ContextMenuStrip = menu,
             Visible = true
         };
-        icon.DoubleClick += (_, _) => RestoreFromTray();
+        icon.DoubleClick += (_, _) => App.OpenChat();
         return icon;
     }
 
@@ -170,33 +167,12 @@ public partial class MainWindow : Window
                 if (string.IsNullOrWhiteSpace(detected))
                     continue;
 
-                var voiceTurnCompleted = new TaskCompletionSource(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
-
-                await Dispatcher.InvokeAsync(() =>
-                {
-                    RestoreFromTray();
-                    var chat = new ChatWindow
-                    {
-                        Owner = this,
-                        StartVoiceOnLoad = true,
-                        WakeWordCancellationToken = cancellationToken
-                    };
-
-                    EventHandler? completedHandler = null;
-                    completedHandler = (_, _) =>
-                    {
-                        chat.VoiceTurnCompleted -= completedHandler;
-                        voiceTurnCompleted.TrySetResult();
-                    };
-                    chat.VoiceTurnCompleted += completedHandler;
-                    chat.Closed += (_, _) => voiceTurnCompleted.TrySetResult();
-                    chat.Show();
-                });
-
                 // The wake-word microphone has already stopped before the chat
-                // opens its separate command-capture microphone.
-                await voiceTurnCompleted.Task.WaitAsync(cancellationToken);
+                // window opens its separate command-capture microphone.
+                var shell = (WpfApplication.Current as App)?.Shell;
+                if (shell is null)
+                    continue;
+                await await Dispatcher.InvokeAsync(() => shell.RunWakeWordVoiceTurnAsync(cancellationToken));
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -237,7 +213,14 @@ public partial class MainWindow : Window
             Forms.ToolTipIcon.Info);
     }
 
-    private void RestoreFromTray()
+    public void ShowTrayHint() =>
+        _trayIcon.ShowBalloonTip(
+            1800,
+            "JARVIS is still running",
+            "Double-click the JARVIS tray icon to reopen chat, or right-click it and choose Exit JARVIS.",
+            Forms.ToolTipIcon.Info);
+
+    public void RestoreFromTray()
     {
         Show();
         if (WindowState == WindowState.Minimized)
@@ -249,6 +232,7 @@ public partial class MainWindow : Window
     {
         _allowApplicationExit = true;
         _trayIcon.Visible = false;
+        (WpfApplication.Current as App)?.Shell?.CloseForExit();
         WpfApplication.Current.Shutdown();
     }
 
@@ -335,38 +319,32 @@ public partial class MainWindow : Window
 
     private void OpenConsole_Click(object sender, RoutedEventArgs e)
     {
-        var chat = new ChatWindow { Owner = this };
-        chat.Show();
+        App.OpenChat();
     }
 
     private void StartTask_Click(object sender, RoutedEventArgs e)
     {
-        var chat = new ChatWindow { Owner = this, InitialPrompt = "I want to start a new task. Help me plan it: " };
-        chat.Show();
+        App.OpenChat("I want to start a new task. Help me plan it: ");
     }
 
     private void TeachPreference_Click(object sender, RoutedEventArgs e)
     {
-        var chat = new ChatWindow { Owner = this, InitialPrompt = "/remember " };
-        chat.Show();
+        App.OpenChat("/remember ");
     }
 
     private void TeachWorkflow_Click(object sender, RoutedEventArgs e)
     {
-        var chat = new ChatWindow { Owner = this, InitialPrompt = "/learn " };
-        chat.Show();
+        App.OpenChat("/learn ");
     }
 
     private void ReviewMemory_Click(object sender, RoutedEventArgs e)
     {
-        var chat = new ChatWindow { Owner = this, InitialPrompt = "/memories" };
-        chat.Show();
+        App.OpenChat("/memories");
     }
 
     private void RunWorkflow_Click(object sender, RoutedEventArgs e)
     {
-        var chat = new ChatWindow { Owner = this, InitialPrompt = "Help me plan a workflow and identify which steps can be safely automated: " };
-        chat.Show();
+        App.OpenChat("Help me plan a workflow and identify which steps can be safely automated: ");
     }
 
     private void OpenAiCore_Click(object sender, RoutedEventArgs e)
@@ -391,7 +369,6 @@ public partial class MainWindow : Window
 
     private void OpenChatWithPrompt(string? prompt)
     {
-        var chat = new ChatWindow { Owner = this, InitialPrompt = prompt };
-        chat.Show();
+        App.OpenChat(prompt);
     }
 }

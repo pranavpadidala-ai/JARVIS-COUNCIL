@@ -51,7 +51,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Desktop build failed. See the errors above." }
 
     if (-not $BuildOnly) {
-        Write-Host "Starting JARVIS Command Center..." -ForegroundColor Green
+        Write-Host "Starting JARVIS... (tip: run .\scripts\Install-JarvisApp.ps1 once to get Start Menu and Desktop shortcuts)" -ForegroundColor Green
         dotnet run --project $desktopProject --configuration Release --no-build
         if ($LASTEXITCODE -ne 0) { throw "JARVIS exited with an error." }
     }

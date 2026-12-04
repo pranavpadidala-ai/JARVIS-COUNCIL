@@ -4,6 +4,9 @@
         Title="JARVIS — Phone Inbox" Height="620" Width="820"
         MinHeight="480" MinWidth="640" Background="#06111D"
         WindowStartupLocation="CenterOwner">
+  <Window.Resources>
+    <Style TargetType="TextBlock" BasedOn="{StaticResource LegacyTextBlock}"/>
+  </Window.Resources>
   <Grid Margin="18">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>

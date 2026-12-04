@@ -211,6 +211,28 @@ public sealed class AssistantSession : IAsyncDisposable
     public IReadOnlyList<AIMessage> GetRecentMessages(int count = 30) =>
         _history.TakeLast(Math.Clamp(count, 1, 120)).ToArray();
 
+    /// <summary>
+    /// Begins a new chat thread. Long-term memory, facts and learned practices
+    /// are kept; only the active model context is reset.
+    /// </summary>
+    public void StartNewConversation()
+    {
+        _assistant.ResetActiveConversation();
+        _history.Clear();
+    }
+
+    /// <summary>
+    /// Continues a previously saved chat thread by restoring its visible turns
+    /// as the active model context.
+    /// </summary>
+    public void ResumeConversation(IEnumerable<AIMessage> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        var turns = messages.ToList();
+        _assistant.ResetActiveConversation(turns);
+        _history = turns;
+    }
+
     public async Task ClearAsync()
     {
         await _assistant.ClearConversationAsync();

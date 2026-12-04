@@ -190,12 +190,9 @@ public partial class DevelopmentTasksWindow : Window
         if (answer != MessageBoxResult.Yes)
             return;
 
-        var chat = new ChatWindow
-        {
-            Owner = this,
-            InitialPrompt = $"Run the persistent development task {task.Id}. I explicitly authorize running this task now. Follow the guarded workflow and report the plan, changes, build and test results."
-        };
-        chat.Show();
+        App.OpenChat(
+            $"Run the persistent development task {task.Id}. I explicitly authorize running this task now. Follow the guarded workflow and report the plan, changes, build and test results.",
+            startNewChat: true);
     }
 
     private void SetBusy(bool busy)

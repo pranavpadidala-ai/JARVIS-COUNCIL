@@ -41,7 +41,18 @@ The core model download is approximately 2 GB. To install the optional vision, e
 
 Use `-NoLaunch` to install/configure without opening the desktop, or `-SkipModelDownload` when the core model is already installed. The optional full stack requires several additional GB of downloads. The installer does not configure a paid cloud provider or start the optional background development worker.
 
-Launch the WPF Command Center and chat window from PowerShell:
+### Install as a desktop app (recommended)
+
+JARVIS opens as a ChatGPT/Claude-style desktop chat app: a sidebar of saved chats (search, pin, rename, delete), a centered conversation with Markdown replies and copyable code blocks, and a rounded composer with voice input, file picker and slash commands. To install it with Start Menu and Desktop shortcuts so you never need a console:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\Install-JarvisApp.ps1                 # add -StartWithWindows to launch at sign-in
+```
+
+Re-run it after `git pull` to update the installed app. Keyboard shortcuts: **Enter** send, **Shift+Enter** new line, **Ctrl+N** new chat, **Ctrl+F** search chats, **Ctrl+B** toggle sidebar, **Esc** stop, **Up** (empty composer) edit last prompt. Chats are saved per thread under `%LOCALAPPDATA%\JARVIS\Chats`, encrypted with Windows DPAPI. Starting a new chat resets only the active context; long-term memory, `/remember` facts and learned practices are kept. Closing the window keeps JARVIS in the tray; the Command Center dashboard is available from the sidebar or tray menu.
+
+For development, launch from PowerShell:
 
 ```powershell
 .\scripts\Start-JarvisDesktop.ps1

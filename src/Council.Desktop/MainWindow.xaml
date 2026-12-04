@@ -5,6 +5,7 @@
         MinHeight="720" MinWidth="1120" WindowStartupLocation="CenterScreen"
         Background="#050D18" Foreground="#D7F4FF">
   <Window.Resources>
+    <Style TargetType="TextBlock" BasedOn="{StaticResource LegacyTextBlock}"/>
     <Style x:Key="SectionTitle" TargetType="TextBlock">
       <Setter Property="FontSize" Value="10"/><Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Foreground" Value="#6F9EB5"/><Setter Property="Margin" Value="0,0,0,10"/>

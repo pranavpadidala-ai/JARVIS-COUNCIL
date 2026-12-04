@@ -165,6 +165,23 @@ public sealed class ToolCallingAssistant
     }
 
     /// <summary>
+    /// Starts a fresh active conversation (optionally seeded with the visible
+    /// turns of a saved desktop chat thread) without deleting long-term
+    /// memory, saved facts or learned practices. The persistent memory log is
+    /// still used for relevant recall on later turns.
+    /// </summary>
+    public void ResetActiveConversation(IEnumerable<AIMessage>? seed = null)
+    {
+        if (_history.Count > 1)
+            _history.RemoveRange(1, _history.Count - 1);
+        if (seed is not null)
+            _history.AddRange(seed.Where(message =>
+                message.Role is "user" or "assistant" && !string.IsNullOrWhiteSpace(message.Content)));
+        TrimHistory();
+        _memoryLoaded = true;
+    }
+
+    /// <summary>
     /// Processes one user turn for desktop, phone and other non-console clients.
     /// Uses the same registered tools, specialist skills, memory retrieval and
     /// bounded tool-execution loop as the interactive JARVIS console.
