@@ -69,11 +69,21 @@ class SecureStore(context: Context, private val name: String) {
 }
 
 /** Which AI the phone talks to. Everything runs from the phone; no laptop is involved. */
-enum class Provider(val label: String, val defaultModel: String, val defaultBaseUrl: String, val needsKey: Boolean, val needsUrl: Boolean) {
-    Gemini("Google Gemini", "gemini-3.6-flash", "https://generativelanguage.googleapis.com", true, false),
-    OpenAI("OpenAI", "gpt-5.2", "https://api.openai.com/v1", true, false),
+enum class Provider(
+    val label: String,
+    val defaultModel: String,
+    val defaultBaseUrl: String,
+    val needsKey: Boolean,
+    val needsUrl: Boolean,
+    /** Default model for "Create image"; blank when the provider can't make images. */
+    val defaultImageModel: String = ""
+) {
+    Gemini("Google Gemini", "gemini-3.6-flash", "https://generativelanguage.googleapis.com", true, false, "gemini-3.1-flash-image"),
+    OpenAI("OpenAI", "gpt-5.2", "https://api.openai.com/v1", true, false, "gpt-image-2"),
     Ollama("Ollama server (e.g. Oracle Cloud)", "qwen3.5:2b-q4_K_M", "http://100.x.y.z:11434", false, true),
-    Compatible("OpenAI-compatible server", "", "https://your-server.example.com/v1", false, true)
+    Compatible("OpenAI-compatible server", "", "https://your-server.example.com/v1", false, true);
+
+    val canCreateImages: Boolean get() = this != Ollama
 }
 
 data class AiConfig(
@@ -82,9 +92,28 @@ data class AiConfig(
     val baseUrl: String,
     val apiKey: String,
     /** Extra models offered in the top-bar model switcher. */
-    val otherModels: List<String> = emptyList()
+    val otherModels: List<String> = emptyList(),
+    /** Who makes images; null = the chat provider (when it can). */
+    val imageProvider: Provider? = null,
+    val imageModel: String = "",
+    /** Only needed when images use a different provider than chat (e.g. chat on Ollama, images on Gemini). */
+    val imageApiKey: String = ""
 ) {
     val allModels: List<String> get() = (listOf(model) + otherModels).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    /** The configuration used for image creation, or null when it isn't set up. */
+    fun imageConfig(): AiConfig? {
+        val p = imageProvider ?: provider
+        if (!p.canCreateImages) return null
+        val sameProvider = p == provider
+        val key = imageApiKey.trim().ifBlank { if (sameProvider) apiKey else "" }
+        if (p.needsKey && key.isBlank()) return null
+        val base = if (sameProvider) baseUrl else if (p.needsUrl) "" else p.defaultBaseUrl
+        if (p.needsUrl && base.isBlank()) return null
+        val m = imageModel.trim().ifBlank { p.defaultImageModel }
+        if (m.isBlank()) return null
+        return AiConfig(p, m, base, key)
+    }
 }
 
 class AiConfigStore(context: Context) {
@@ -98,7 +127,11 @@ class AiConfigStore(context: Context) {
                 model = json.getString("model"),
                 baseUrl = json.optString("baseUrl"),
                 apiKey = json.optString("apiKey"),
-                otherModels = json.optJSONArray("otherModels")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+                otherModels = json.optJSONArray("otherModels")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                imageProvider = json.optString("imageProvider").takeIf { it.isNotBlank() }
+                    ?.let { name -> runCatching { Provider.valueOf(name) }.getOrNull() },
+                imageModel = json.optString("imageModel"),
+                imageApiKey = json.optString("imageApiKey")
             )
         }.getOrNull()
     }
@@ -110,6 +143,9 @@ class AiConfigStore(context: Context) {
             .put("baseUrl", config.baseUrl)
             .put("apiKey", config.apiKey)
             .put("otherModels", JSONArray(config.otherModels))
+            .put("imageProvider", config.imageProvider?.name ?: "")
+            .put("imageModel", config.imageModel)
+            .put("imageApiKey", config.imageApiKey)
             .toString()
     )
 
@@ -150,9 +186,12 @@ class ProfileStore(context: Context) {
     )
 }
 
-/** Encrypted storage for images attached to chats (JPEG, base64, one file per image). */
+/**
+ * Encrypted storage for attachments and created images, one file each: images, PDFs,
+ * audio and video as base64; long text files as plain text.
+ */
 class AttachmentStore(private val context: Context) {
-    fun save(id: String, jpegBase64: String) = SecureStore(context, "img_$id").write(jpegBase64)
+    fun save(id: String, content: String) = SecureStore(context, "img_$id").write(content)
     fun loadBase64(id: String): String? = SecureStore(context, "img_$id").read()
     fun delete(id: String) = SecureStore(context, "img_$id").delete()
 }

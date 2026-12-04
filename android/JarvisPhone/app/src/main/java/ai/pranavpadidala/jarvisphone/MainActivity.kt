@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
                     speaker = speaker,
                     speak = this@MainActivity::speak,
                     share = this@MainActivity::share,
+                    shareImage = this@MainActivity::shareImage,
                     startVoiceInput = {
                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -94,6 +95,14 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this@MainActivity, "Text-to-speech isn't available.", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun shareImage(uri: android.net.Uri) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType(contentResolver.getType(uri) ?: "image/*")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(send, "Share image"))
     }
 
     private fun share(text: String) {

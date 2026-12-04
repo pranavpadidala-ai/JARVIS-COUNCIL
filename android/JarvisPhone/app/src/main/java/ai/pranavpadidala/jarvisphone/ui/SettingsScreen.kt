@@ -46,6 +46,11 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
     var about by remember { mutableStateOf(state.profile.about) }
     var style by remember { mutableStateOf(state.profile.style) }
     var showKey by remember { mutableStateOf(false) }
+    // Image creation: null = same provider as chat.
+    var imageProvider by remember { mutableStateOf(state.config?.imageProvider) }
+    var imageModel by remember { mutableStateOf(state.config?.imageModel ?: "") }
+    var imageKey by remember { mutableStateOf(state.config?.imageApiKey ?: "") }
+    var showImageKey by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -155,7 +160,7 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
                 onClick = {
                     busy = true
                     val extra = otherModels.split(',').map { it.trim() }.filter { it.isNotEmpty() && it != model }
-                    viewModel.saveConfig(AiConfig(provider, model, baseUrl, apiKey, extra)) { result ->
+                    viewModel.saveConfig(AiConfig(provider, model, baseUrl, apiKey, extra, imageProvider, imageModel, imageKey)) { result ->
                         busy = false
                         error = result
                     }
@@ -178,6 +183,80 @@ fun SettingsScreen(state: UiState, viewModel: ChatViewModel) {
             if (configured) {
                 TextButton(onClick = viewModel::forgetConfig, modifier = Modifier.fillMaxWidth()) {
                     Text("Remove saved provider and key", color = JarvisColors.Danger)
+                }
+            }
+
+            SectionTitle("Image creation")
+            Text(
+                "Create and edit pictures in chat (tap + → Create image, or say \"draw…\"). " +
+                    "Gemini and OpenAI can make images; Ollama can't, so with Ollama pick one of them here.",
+                fontSize = 12.sp,
+                color = JarvisColors.TextTertiary,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+            val effectiveImageProvider = imageProvider ?: provider
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                listOf<Provider?>(null, Provider.Gemini, Provider.OpenAI).forEach { option ->
+                    FilterChip(
+                        selected = imageProvider == option,
+                        onClick = { imageProvider = option; imageModel = "" },
+                        label = { Text(option?.let { if (it == Provider.Gemini) "Gemini" else "OpenAI" } ?: "Same as chat") },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = JarvisColors.Accent.copy(alpha = 0.18f),
+                            selectedLabelColor = JarvisColors.Accent
+                        )
+                    )
+                }
+            }
+            if (!effectiveImageProvider.canCreateImages) {
+                Text(
+                    "${provider.label} can't create images — choose Gemini or OpenAI above.",
+                    fontSize = 12.sp,
+                    color = JarvisColors.Warning
+                )
+            } else {
+                Field(
+                    "Image model",
+                    imageModel,
+                    { imageModel = it.trim() },
+                    effectiveImageProvider.defaultImageModel.ifBlank { "image model name" },
+                    KeyboardType.Text
+                )
+                if (imageProvider != null && imageProvider != provider) {
+                    Field(
+                        label = "${effectiveImageProvider.label} API key for images",
+                        value = imageKey,
+                        onChange = { imageKey = it.trim() },
+                        placeholder = "Paste your key",
+                        keyboard = KeyboardType.Password,
+                        visual = if (showImageKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailing = {
+                            IconButton(onClick = { showImageKey = !showImageKey }) {
+                                Icon(
+                                    if (showImageKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showImageKey) "Hide key" else "Show key"
+                                )
+                            }
+                        }
+                    )
+                }
+                Text(
+                    "Leave the model empty for the default (${effectiveImageProvider.defaultImageModel.ifBlank { "set one" }}). " +
+                        "Image models are billed by your provider per image.",
+                    fontSize = 12.sp,
+                    color = JarvisColors.TextTertiary
+                )
+            }
+            if (configured) {
+                OutlinedButton(
+                    onClick = { viewModel.saveImageSettings(imageProvider, imageModel, imageKey) },
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                ) {
+                    Text("Save image settings", color = JarvisColors.TextPrimary)
                 }
             }
 

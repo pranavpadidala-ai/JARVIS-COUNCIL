@@ -18,11 +18,29 @@ data class ChatMessage(
     val model: String? = null,
     /** Ids of encrypted images attached by the user (see [AttachmentStore]). */
     val images: List<String> = emptyList(),
-    /** Text files attached by the user. */
-    val files: List<FileAttachment> = emptyList()
+    /** Files attached by the user (text, documents, PDFs, audio, video). */
+    val files: List<FileAttachment> = emptyList(),
+    /** The user asked for an image ("Create image"); regenerate makes a new image. */
+    val imageRequest: Boolean = false,
+    /** Shown while an image is being created (never saved). */
+    val creatingImage: Boolean = false
 )
 
-data class FileAttachment(val name: String, val text: String)
+/**
+ * An attached file. Short text is kept inline in [text]; long text and binary files
+ * (PDF, audio, video) live in [AttachmentStore] under [blobId].
+ */
+data class FileAttachment(
+    val name: String,
+    val text: String,
+    val mime: String = "text/plain",
+    val blobId: String? = null,
+    val size: Long = text.length.toLong()
+) {
+    /** True when the stored blob is base64 binary data rather than text. */
+    val isBinary: Boolean get() = blobId != null && !mime.startsWith("text/")
+    val isPdf: Boolean get() = mime == "application/pdf"
+}
 
 data class ChatThread(
     val id: String = UUID.randomUUID().toString(),
@@ -72,8 +90,14 @@ class ChatRepository(context: Context) {
                         .put("status", message.status.name)
                         .put("model", message.model ?: "")
                         .put("images", JSONArray(message.images))
+                        .put("imageRequest", message.imageRequest)
                         .put("files", JSONArray().apply {
-                            message.files.forEach { put(JSONObject().put("name", it.name).put("text", it.text)) }
+                            message.files.forEach {
+                                put(
+                                    JSONObject().put("name", it.name).put("text", it.text).put("mime", it.mime)
+                                        .put("blobId", it.blobId ?: "").put("size", it.size)
+                                )
+                            }
                         })
                 )
             }
@@ -99,8 +123,19 @@ class ChatRepository(context: Context) {
                         .let { if (it == MessageStatus.Streaming) MessageStatus.Stopped else it },
                     model = m.optString("model").takeIf { it.isNotBlank() },
                     images = m.optJSONArray("images")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                    imageRequest = m.optBoolean("imageRequest"),
                     files = m.optJSONArray("files")?.let { a ->
-                        (0 until a.length()).map { FileAttachment(a.getJSONObject(it).optString("name"), a.getJSONObject(it).optString("text")) }
+                        (0 until a.length()).map { i ->
+                            val f = a.getJSONObject(i)
+                            val text = f.optString("text")
+                            FileAttachment(
+                                name = f.optString("name"),
+                                text = text,
+                                mime = f.optString("mime").ifBlank { "text/plain" },
+                                blobId = f.optString("blobId").takeIf { it.isNotBlank() },
+                                size = f.optLong("size", text.length.toLong())
+                            )
+                        }
                     } ?: emptyList()
                 )
             }

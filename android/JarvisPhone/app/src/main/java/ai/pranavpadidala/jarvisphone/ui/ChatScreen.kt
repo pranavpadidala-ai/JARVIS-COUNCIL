@@ -2,6 +2,7 @@
 
 package ai.pranavpadidala.jarvisphone.ui
 
+import ai.pranavpadidala.jarvisphone.Attachments
 import ai.pranavpadidala.jarvisphone.ChatMessage
 import ai.pranavpadidala.jarvisphone.ChatThread
 import ai.pranavpadidala.jarvisphone.ChatViewModel
@@ -12,7 +13,7 @@ import ai.pranavpadidala.jarvisphone.Speaker
 import ai.pranavpadidala.jarvisphone.UiState
 import android.Manifest
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,6 +68,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -76,6 +79,7 @@ class PlatformActions(
     val speaker: Speaker,
     val speak: (String) -> Unit,
     val share: (String) -> Unit,
+    val shareImage: (Uri) -> Unit,
     val startVoiceInput: () -> Unit
 )
 
@@ -109,12 +113,14 @@ private fun ChatShell(
     var deleteTarget by remember { mutableStateOf<ChatThread?>(null) }
     var editing by remember { mutableStateOf<ChatMessage?>(null) }
     var voiceMode by remember { mutableStateOf(false) }
+    var viewerImage by remember { mutableStateOf<String?>(null) }
 
-    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+    // No app limit on how many photos or files you attach.
+    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         uris.forEach(viewModel::attachImage)
     }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(viewModel::attachFile)
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.forEach(viewModel::attachFile)
     }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) voiceMode = true
@@ -190,7 +196,7 @@ private fun ChatShell(
                             }
                         },
                         onPickImages = { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        onPickFile = { pickFile.launch(arrayOf("text/*", "application/json", "application/xml", "application/javascript")) },
+                        onPickFile = { pickFile.launch(arrayOf("*/*")) },
                         onQuickCommand = { command, sendNow ->
                             if (sendNow) viewModel.send(command) else onInputChange(command)
                         }
@@ -212,6 +218,7 @@ private fun ChatShell(
                         viewModel = viewModel,
                         platform = platform,
                         generating = state.generating,
+                        onOpenImage = { viewerImage = it },
                         onEdit = { message ->
                             editing = message
                             onInputChange(message.text)
@@ -220,6 +227,17 @@ private fun ChatShell(
                 }
             }
         }
+    }
+
+    viewerImage?.let { id ->
+        ImageViewer(
+            id = id,
+            viewModel = viewModel,
+            onSave = { viewModel.saveImage(id, platform.shareImage) },
+            onShare = { viewModel.shareImage(id, platform.shareImage) },
+            onEdit = { viewModel.editImage(id); viewerImage = null },
+            onClose = { viewerImage = null }
+        )
     }
 
     if (voiceMode) {
@@ -658,6 +676,7 @@ private fun MessageList(
     viewModel: ChatViewModel,
     platform: PlatformActions,
     generating: Boolean,
+    onOpenImage: (String) -> Unit,
     onEdit: (ChatMessage) -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -684,7 +703,9 @@ private fun MessageList(
                 } else {
                     AssistantMessage(
                         message = message,
+                        viewModel = viewModel,
                         platform = platform,
+                        onOpenImage = onOpenImage,
                         onRegenerate = if (index == lastAssistant && !generating && message.model != ChatViewModel.ON_DEVICE) viewModel::regenerate else null
                     )
                 }
@@ -762,7 +783,7 @@ private fun UserMessage(message: ChatMessage, viewModel: ChatViewModel, onEdit: 
 private fun AttachedImage(id: String, viewModel: ChatViewModel, size: Int, onRemove: (() -> Unit)? = null) {
     val bitmap by produceState<ImageBitmap?>(initialValue = null, id) {
         value = viewModel.loadImage(id)?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+            runCatching { Attachments.decodeSampled(bytes, size * 3)?.asImageBitmap() }.getOrNull()
         }
     }
     Box(
@@ -809,18 +830,41 @@ private fun FileChip(file: FileAttachment, onRemove: (() -> Unit)?, modifier: Mo
                 .background(JarvisColors.AccentDeep),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(
+                when {
+                    file.isPdf -> Icons.Outlined.PictureAsPdf
+                    file.mime.startsWith("audio/") -> Icons.Outlined.Audiotrack
+                    file.mime.startsWith("video/") -> Icons.Outlined.Movie
+                    else -> Icons.Outlined.Description
+                },
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f, fill = false)) {
             Text(file.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-            Text("${file.text.length} characters", fontSize = 11.sp, color = JarvisColors.TextSecondary)
+            Text(fileSubtitle(file), fontSize = 11.sp, color = JarvisColors.TextSecondary)
         }
         if (onRemove != null) {
             IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Outlined.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
             }
         }
+    }
+}
+
+private fun fileSubtitle(file: FileAttachment): String {
+    fun bytes(n: Long) = when {
+        n >= 1024L * 1024 -> String.format(java.util.Locale.US, "%.1f MB", n / (1024.0 * 1024))
+        n >= 1024 -> "${n / 1024} KB"
+        else -> "$n B"
+    }
+    return when {
+        file.isPdf -> "PDF · ${bytes(file.size)}"
+        file.mime.startsWith("audio/") -> "Audio · ${bytes(file.size)}"
+        file.mime.startsWith("video/") -> "Video · ${bytes(file.size)}"
+        else -> "%,d characters".format(file.size)
     }
 }
 
@@ -842,7 +886,7 @@ private fun Composer(
     onQuickCommand: (String, Boolean) -> Unit
 ) {
     var plusMenu by remember { mutableStateOf(false) }
-    val hasDraft = value.isNotBlank() || state.draftImages.isNotEmpty() || state.draftFiles.isNotEmpty()
+    val hasDraft = (value.isNotBlank() || state.draftImages.isNotEmpty() || state.draftFiles.isNotEmpty()) && state.attaching == 0
     Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
         if (editing != null) {
             Row(
@@ -866,16 +910,43 @@ private fun Composer(
                 .background(JarvisColors.Surface)
                 .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            if (state.draftImages.isNotEmpty() || state.draftFiles.isNotEmpty()) {
-                Row(
-                    Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = 8.dp, top = 8.dp, end = 8.dp),
+            if (state.draftImages.isNotEmpty() || state.draftFiles.isNotEmpty() || state.attaching > 0) {
+                LazyRow(
+                    contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    state.draftImages.forEach { id -> AttachedImage(id, viewModel, size = 64, onRemove = { viewModel.removeDraftImage(id) }) }
-                    state.draftFiles.forEach { file -> FileChip(file, onRemove = { viewModel.removeDraftFile(file) }) }
+                    if (state.attaching > 0) {
+                        item(key = "attaching") {
+                            Row(
+                                Modifier
+                                    .height(64.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(JarvisColors.Background)
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = JarvisColors.Accent)
+                                Spacer(Modifier.width(10.dp))
+                                Text("Adding ${state.attaching}…", fontSize = 13.sp, color = JarvisColors.TextSecondary)
+                            }
+                        }
+                    }
+                    items(state.draftImages, key = { it }) { id ->
+                        AttachedImage(id, viewModel, size = 64, onRemove = { viewModel.removeDraftImage(id) })
+                    }
+                    items(state.draftFiles, key = { it.blobId ?: (it.name + it.size) }) { file ->
+                        FileChip(file, onRemove = { viewModel.removeDraftFile(file) })
+                    }
+                }
+                val total = state.draftImages.size + state.draftFiles.size
+                if (total > 3) {
+                    Text(
+                        "$total attachments",
+                        fontSize = 11.sp,
+                        color = JarvisColors.TextTertiary,
+                        modifier = Modifier.padding(start = 16.dp, top = 4.dp)
+                    )
                 }
             }
             Box(
@@ -883,7 +954,17 @@ private fun Composer(
                     .fillMaxWidth()
                     .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp)
             ) {
-                if (value.isEmpty()) Text("Message JARVIS", color = JarvisColors.TextTertiary, fontSize = 16.sp)
+                if (value.isEmpty()) {
+                    Text(
+                        when {
+                            state.imageMode && state.draftImages.isNotEmpty() -> "Describe how to change the image"
+                            state.imageMode -> "Describe an image"
+                            else -> "Message JARVIS"
+                        },
+                        color = JarvisColors.TextTertiary,
+                        fontSize = 16.sp
+                    )
+                }
                 BasicTextField(
                     value = value,
                     onValueChange = { onValueChange(it.take(20_000)) },
@@ -906,9 +987,14 @@ private fun Composer(
                             onClick = { plusMenu = false; onPickImages() }
                         )
                         DropdownMenuItem(
-                            text = { Text("Text file") },
+                            text = { Text("Files") },
                             leadingIcon = { Icon(Icons.Outlined.AttachFile, contentDescription = null) },
                             onClick = { plusMenu = false; onPickFile() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (state.imageMode) "Stop creating images" else "Create image") },
+                            leadingIcon = { Icon(Icons.Outlined.Brush, contentDescription = null) },
+                            onClick = { plusMenu = false; viewModel.toggleImageMode() }
                         )
                         HorizontalDivider(color = JarvisColors.Border)
                         DropdownMenuItem(
@@ -943,6 +1029,23 @@ private fun Composer(
                             selectedLabelColor = JarvisColors.Accent,
                             selectedLeadingIconColor = JarvisColors.Accent
                         )
+                    )
+                }
+                if (state.imageMode) {
+                    FilterChip(
+                        selected = true,
+                        onClick = viewModel::toggleImageMode,
+                        label = { Text("Image", fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Outlined.Brush, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        trailingIcon = { Icon(Icons.Outlined.Close, contentDescription = "Stop creating images", modifier = Modifier.size(14.dp)) },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = JarvisColors.Accent.copy(alpha = 0.18f),
+                            selectedLabelColor = JarvisColors.Accent,
+                            selectedLeadingIconColor = JarvisColors.Accent,
+                            selectedTrailingIconColor = JarvisColors.Accent
+                        ),
+                        modifier = Modifier.padding(start = 4.dp)
                     )
                 }
                 Spacer(Modifier.weight(1f))
@@ -984,7 +1087,13 @@ private fun RoundButton(icon: ImageVector, description: String, onClick: () -> U
 }
 
 @Composable
-private fun AssistantMessage(message: ChatMessage, platform: PlatformActions, onRegenerate: (() -> Unit)?) {
+private fun AssistantMessage(
+    message: ChatMessage,
+    viewModel: ChatViewModel,
+    platform: PlatformActions,
+    onOpenImage: (String) -> Unit,
+    onRegenerate: (() -> Unit)?
+) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -999,6 +1108,7 @@ private fun AssistantMessage(message: ChatMessage, platform: PlatformActions, on
             .padding(top = 8.dp, bottom = 14.dp)
     ) {
         when {
+            message.creatingImage -> CreatingImagePlaceholder()
             message.status == MessageStatus.Streaming && message.text.isEmpty() -> Row(
                 Modifier.padding(top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1014,9 +1124,13 @@ private fun AssistantMessage(message: ChatMessage, platform: PlatformActions, on
             ) {
                 Text(message.text, fontSize = 15.sp, color = JarvisColors.Danger)
             }
+            message.text.isBlank() && message.images.isNotEmpty() -> Unit
             else -> SelectionContainer {
                 MarkdownText(message.text + if (message.status == MessageStatus.Streaming) " ●" else "")
             }
+        }
+        message.images.forEach { id ->
+            CreatedImage(id, viewModel, onClick = { onOpenImage(id) })
         }
         if (message.status == MessageStatus.Stopped) {
             Text("Stopped", fontSize = 12.sp, color = JarvisColors.TextTertiary, modifier = Modifier.padding(top = 4.dp))
@@ -1027,8 +1141,15 @@ private fun AssistantMessage(message: ChatMessage, platform: PlatformActions, on
                     ActionIcon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy, "Copy") {
                         clipboard.setText(AnnotatedString(message.text)); copied = true
                     }
-                    ActionIcon(Icons.AutoMirrored.Outlined.VolumeUp, "Read aloud") { platform.speak(message.text) }
-                    ActionIcon(Icons.Outlined.Share, "Share") { platform.share(message.text) }
+                    if (message.images.isNotEmpty()) {
+                        ActionIcon(Icons.Outlined.Download, "Save image") {
+                            message.images.forEach { viewModel.saveImage(it, platform.shareImage) }
+                        }
+                        ActionIcon(Icons.Outlined.Share, "Share image") { viewModel.shareImage(message.images.last(), platform.shareImage) }
+                    } else {
+                        ActionIcon(Icons.AutoMirrored.Outlined.VolumeUp, "Read aloud") { platform.speak(message.text) }
+                        ActionIcon(Icons.Outlined.Share, "Share") { platform.share(message.text) }
+                    }
                 }
                 if (onRegenerate != null) ActionIcon(Icons.Outlined.Refresh, "Regenerate") { onRegenerate() }
             }
@@ -1059,4 +1180,110 @@ private fun PulsingDot(size: Int = 8) {
             .clip(CircleShape)
             .background(JarvisColors.Accent)
     )
+}
+
+// ------------------------------------------------------------------ created images
+
+@Composable
+private fun CreatingImagePlaceholder() {
+    val transition = rememberInfiniteTransition(label = "creating")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.8f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "creatingAlpha"
+    )
+    Box(
+        Modifier
+            .padding(top = 4.dp)
+            .fillMaxWidth(0.85f)
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(18.dp))
+            .background(JarvisColors.AvatarGradient)
+            .alpha(alpha),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Brush, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Creating image…", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun CreatedImage(id: String, viewModel: ChatViewModel, onClick: () -> Unit) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, id) {
+        value = viewModel.loadImage(id)?.let { bytes ->
+            runCatching { Attachments.decodeSampled(bytes, 1400)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    val image = bitmap
+    Box(
+        Modifier
+            .padding(top = 8.dp)
+            .fillMaxWidth(0.85f)
+            .then(if (image != null) Modifier.aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1)) else Modifier.aspectRatio(1f))
+            .clip(RoundedCornerShape(18.dp))
+            .background(JarvisColors.Surface)
+            .clickable(onClick = onClick)
+    ) {
+        if (image != null) {
+            Image(image, contentDescription = "Created image", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+/** Full-screen view of an image, with Save, Share and Edit, like ChatGPT/Claude. */
+@Composable
+private fun ImageViewer(
+    id: String,
+    viewModel: ChatViewModel,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onEdit: () -> Unit,
+    onClose: () -> Unit
+) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, id) {
+        value = viewModel.loadImage(id)?.let { bytes ->
+            runCatching { Attachments.decodeSampled(bytes, 2048)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .systemBarsPadding()
+        ) {
+            bitmap?.let {
+                Image(it, contentDescription = "Image", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+            IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+            }
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 20.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color(0xCC2F2F2F))
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                ViewerAction(Icons.Outlined.Download, "Save", onSave)
+                ViewerAction(Icons.Outlined.Share, "Share", onShare)
+                ViewerAction(Icons.Outlined.Brush, "Edit", onEdit)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ViewerAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick) {
+        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = Color.White)
+    }
 }
