@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -685,7 +686,7 @@ private fun AssistantMessage(message: ChatMessage, platform: PlatformActions, on
             ActionIcon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy, "Copy") {
                 clipboard.setText(AnnotatedString(message.text)); copied = true
             }
-            ActionIcon(Icons.Outlined.VolumeUp, "Read aloud") { platform.speak(message.text) }
+            ActionIcon(Icons.AutoMirrored.Outlined.VolumeUp, "Read aloud") { platform.speak(message.text) }
             ActionIcon(Icons.Outlined.Share, "Share") { platform.share(message.text) }
             if (onRetry != null) ActionIcon(Icons.Outlined.Refresh, "Ask again") { onRetry() }
         }
